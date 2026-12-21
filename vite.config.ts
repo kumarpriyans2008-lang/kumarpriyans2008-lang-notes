@@ -30,6 +30,7 @@ export default defineConfig(() => {
           theme_color: '#000000',
           background_color: '#000000',
           display: 'standalone',
+          display_override: ['fullscreen', 'standalone'],
           start_url: '/?v=4',
           scope: '/',
           dir: 'ltr',
@@ -58,11 +59,22 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
+          globIgnores: ['**/pdfjs/**', '**/assets/aistudio/**'],
           navigateFallbackDenylist: [/^\/api\//],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/pdfjs/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'pdfjs-decoders-v1',
+                expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              },
+            },
+          ],
         },
         devOptions: {
           enabled: false,
@@ -91,7 +103,7 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'pdfjs-dist'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

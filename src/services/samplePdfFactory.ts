@@ -1,4 +1,3 @@
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { FolderItem, NoteFileItem } from '../types';
 import {
   formatDateLabel,
@@ -16,6 +15,7 @@ async function createMathPdfBuffer(
   notes: string[],
   drawCircle: boolean
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
@@ -210,7 +210,14 @@ async function createMathPdfBuffer(
 
 export async function ensureStarterWorkspaceLocal(): Promise<void> {
   const alreadySeeded = await getSetting<boolean>('seededLocal_v1');
-  if (alreadySeeded) return;
+  if (alreadySeeded) {
+    try {
+      localStorage.setItem('notes_seeded_v1', '1');
+    } catch {
+      // ignore
+    }
+    return;
+  }
 
   const now = Date.now();
   const dateLabel = formatDateLabel(now);
@@ -242,9 +249,7 @@ export async function ensureStarterWorkspaceLocal(): Promise<void> {
     },
   ];
 
-  for (const folder of folders) {
-    await putFolder(folder);
-  }
+  await Promise.all(folders.map((folder) => putFolder(folder)));
 
   const circleSpecs = [
     {
@@ -334,34 +339,34 @@ export async function ensureStarterWorkspaceLocal(): Promise<void> {
     },
   ];
 
-  for (let i = 0; i < circleSpecs.length; i++) {
-    const spec = circleSpecs[i];
-    const bytes = await createMathPdfBuffer(
-      spec.title,
-      spec.subtitle,
-      spec.formulas,
-      spec.notes,
-      true
-    );
-    const ab: ArrayBuffer = bytes.slice().buffer;
-    await putPdfBlob(spec.id, ab);
-    const fileItem: NoteFileItem = {
-      id: spec.id,
-      folderId: 'folder_circle',
-      name: spec.name,
-      sizeBytes: ab.byteLength,
-      pageCount: 2,
-      accessGranted: spec.accessGranted,
-      offlineCached: true,
-      tags: ['Maths', 'Circle'],
-      dateLabel,
-      createdAtMs: now - (i + 1) * 1000,
-      updatedAtMs: now - (i + 1) * 1000,
-      synced: false,
-      cloudChunksSynced: false,
-    };
-    await putFile(fileItem);
-  }
+  await Promise.all(
+    circleSpecs.map(async (spec, i) => {
+      const bytes = await createMathPdfBuffer(
+        spec.title,
+        spec.subtitle,
+        spec.formulas,
+        spec.notes,
+        true
+      );
+      const ab: ArrayBuffer = bytes.slice().buffer;
+      const fileItem: NoteFileItem = {
+        id: spec.id,
+        folderId: 'folder_circle',
+        name: spec.name,
+        sizeBytes: ab.byteLength,
+        pageCount: 2,
+        accessGranted: spec.accessGranted,
+        offlineCached: true,
+        tags: ['Maths', 'Circle'],
+        dateLabel,
+        createdAtMs: now - (i + 1) * 1000,
+        updatedAtMs: now - (i + 1) * 1000,
+        synced: false,
+        cloudChunksSynced: false,
+      };
+      await Promise.all([putPdfBlob(spec.id, ab), putFile(fileItem)]);
+    })
+  );
 
   const lineSpecs = [
     {
@@ -398,34 +403,39 @@ export async function ensureStarterWorkspaceLocal(): Promise<void> {
     },
   ];
 
-  for (let i = 0; i < lineSpecs.length; i++) {
-    const spec = lineSpecs[i];
-    const bytes = await createMathPdfBuffer(
-      spec.title,
-      spec.subtitle,
-      spec.formulas,
-      spec.notes,
-      false
-    );
-    const ab: ArrayBuffer = bytes.slice().buffer;
-    await putPdfBlob(spec.id, ab);
-    const fileItem: NoteFileItem = {
-      id: spec.id,
-      folderId: 'folder_straight_lines',
-      name: spec.name,
-      sizeBytes: ab.byteLength,
-      pageCount: 2,
-      accessGranted: true,
-      offlineCached: true,
-      tags: ['Maths', 'Lines'],
-      dateLabel,
-      createdAtMs: now - (i + 10) * 1000,
-      updatedAtMs: now - (i + 10) * 1000,
-      synced: false,
-      cloudChunksSynced: false,
-    };
-    await putFile(fileItem);
-  }
+  await Promise.all(
+    lineSpecs.map(async (spec, i) => {
+      const bytes = await createMathPdfBuffer(
+        spec.title,
+        spec.subtitle,
+        spec.formulas,
+        spec.notes,
+        false
+      );
+      const ab: ArrayBuffer = bytes.slice().buffer;
+      const fileItem: NoteFileItem = {
+        id: spec.id,
+        folderId: 'folder_straight_lines',
+        name: spec.name,
+        sizeBytes: ab.byteLength,
+        pageCount: 2,
+        accessGranted: true,
+        offlineCached: true,
+        tags: ['Maths', 'Lines'],
+        dateLabel,
+        createdAtMs: now - (i + 10) * 1000,
+        updatedAtMs: now - (i + 10) * 1000,
+        synced: false,
+        cloudChunksSynced: false,
+      };
+      await Promise.all([putPdfBlob(spec.id, ab), putFile(fileItem)]);
+    })
+  );
 
   await setSetting('seededLocal_v1', true);
+  try {
+    localStorage.setItem('notes_seeded_v1', '1');
+  } catch {
+    // ignore
+  }
 }

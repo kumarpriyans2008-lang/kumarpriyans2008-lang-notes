@@ -52,70 +52,6 @@ interface StudyBuddyProps {
   getPageContext: () => Promise<PageContext | null>;
   /** True when the bottom annotation dock is visible, so the overlay sits above it. */
   hasDock: boolean;
-  /** True when the viewer reserves a dedicated right margin gutter so controls never cover the PDF page. */
-  inGutter?: boolean;
-  /** Incremented by parent buttons (header / horizontal rail) to open & wake AI immediately. */
-  openSignal?: number;
-}
-
-/** Bold 4-point Gemini spark sign shared across the PDF viewer and floating orb. */
-export const AiSparkIcon: React.FC<{ className?: string; variant?: 'gemini' | 'current' }> = ({
-  className = 'w-5 h-5',
-  variant = 'current',
-}) => {
-  const gradId = React.useId();
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill={variant === 'gemini' ? `url(#${gradId})` : 'currentColor'}
-      aria-hidden="true"
-      className={className}
-    >
-      {variant === 'gemini' && (
-        <defs>
-          <linearGradient id={gradId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#60A5FA" />
-            <stop offset="48%" stopColor="#818CF8" />
-            <stop offset="100%" stopColor="#C084FC" />
-          </linearGradient>
-        </defs>
-      )}
-      <path d="M12 1.8c.4 5.2 2.9 7.8 8.2 8.2.9.1 1.4.8 1.4 1.5s-.5 1.4-1.4 1.5c-5.3.4-7.8 3-8.2 8.2-.1.9-.7 1.4-1.5 1.4s-1.4-.5-1.5-1.4c-.4-5.2-2.9-7.8-8.2-8.2-.9-.1-1.4-.8-1.4-1.5s.5-1.4 1.4-1.5c5.3-.4 7.8-3 8.2-8.2.1-.9.7-1.4 1.5-1.4s1.4.5 1.5 1.4Z" />
-    </svg>
-  );
-};
-
-const ORB_POS_KEY = 'notes_gemini_orb_pos_v1';
-const ORB_SIZE = 52;
-const ORB_MARGIN = 10;
-
-interface OrbPos {
-  x: number;
-  y: number;
-}
-
-function clampOrbPos(pos: OrbPos): OrbPos {
-  if (typeof window === 'undefined') return pos;
-  const maxX = Math.max(ORB_MARGIN, window.innerWidth - ORB_SIZE - ORB_MARGIN);
-  const maxY = Math.max(ORB_MARGIN, window.innerHeight - ORB_SIZE - ORB_MARGIN);
-  return {
-    x: Math.min(maxX, Math.max(ORB_MARGIN, pos.x)),
-    y: Math.min(maxY, Math.max(ORB_MARGIN, pos.y)),
-  };
-}
-
-function loadOrbPos(): OrbPos | null {
-  try {
-    const raw = localStorage.getItem(ORB_POS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
-      return clampOrbPos({ x: parsed.x, y: parsed.y });
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
 }
 
 const QUICK_ACTIONS: { label: string; prompt: string; preferredMode?: AssistantMode }[] = [
@@ -149,7 +85,33 @@ const QUICK_ACTIONS: { label: string; prompt: string; preferredMode?: AssistantM
 const GREETING = 'Is page se kuch bhi pucho — bol ke ya likh ke.';
 const PACE_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
 type VoicePace = (typeof PACE_OPTIONS)[number];
-const PACE_STORAGE_KEY = 'notes_eclipse_voice_pace_v2';
+const PACE_STORAGE_KEY = 'notes_eclipse_voice_pace_v3';
+const ORB_POS_STORAGE_KEY = 'notes_ai_orb_pos';
+const ORB_GROUP_W = 86; // orb (56) + gap (6) + close btn (24)
+const ORB_GROUP_H = 56;
+
+function clampOrbPos(x: number, y: number): { x: number; y: number } {
+  const maxX = Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 390) - ORB_GROUP_W - 8);
+  const maxY = Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 844) - ORB_GROUP_H - 8);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(8, x))),
+    y: Math.round(Math.min(maxY, Math.max(8, y))),
+  };
+}
+
+function loadSavedOrbPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem(ORB_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (typeof p?.x === 'number' && typeof p?.y === 'number' && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      return clampOrbPos(p.x, p.y);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
 
 function loadSavedPace(): VoicePace {
   try {
@@ -158,7 +120,7 @@ function loadSavedPace(): VoicePace {
   } catch {
     // ignore storage errors
   }
-  return 2;
+  return 1;
 }
 
 const SpeechRecognitionCtor: any =
@@ -225,7 +187,7 @@ function clipForSpeech(text: string, maxChars: number): string {
 function renderInlineBold(text: string) {
   return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
     part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
-      <strong key={i} className="font-bold text-white">
+      <strong key={i} className="font-semibold text-white">
         {part.slice(2, -2)}
       </strong>
     ) : (
@@ -246,7 +208,7 @@ function renderFormattedReply(text: string, streaming = false) {
           return (
             <div
               key={idx}
-              className="mt-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 font-semibold"
+              className="mt-1.5 px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-emerald-200 font-medium"
             >
               {renderInlineBold(line)}
             </div>
@@ -256,7 +218,7 @@ function renderFormattedReply(text: string, streaming = false) {
           return (
             <div
               key={idx}
-              className="px-3 py-1.5 rounded-xl bg-[#1A2947]/80 border border-[#5B8DEF]/40 text-[#BFDBFE] font-medium"
+              className="px-3 py-1.5 rounded-xl bg-sky-500/12 border border-sky-400/20 text-sky-200"
             >
               {renderInlineBold(line)}
             </div>
@@ -266,7 +228,7 @@ function renderFormattedReply(text: string, streaming = false) {
           return (
             <div
               key={idx}
-              className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-200 font-medium"
+              className="px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-400/20 text-amber-200"
             >
               {renderInlineBold(line)}
             </div>
@@ -274,7 +236,7 @@ function renderFormattedReply(text: string, streaming = false) {
         }
         if (/^step\s+\d+\s*:/i.test(line)) {
           return (
-            <p key={idx} className="pl-2.5 border-l-2 border-[#60A5FA]/70 text-zinc-100">
+            <p key={idx} className="pl-2.5 border-l-2 border-white/15 text-zinc-100">
               {renderInlineBold(line)}
             </p>
           );
@@ -286,7 +248,7 @@ function renderFormattedReply(text: string, streaming = false) {
         );
       })}
       {streaming && (
-        <span className="inline-block w-1.5 h-4 align-middle ml-0.5 rounded-sm bg-[#60A5FA] animate-pulse" />
+        <span className="inline-block w-1.5 h-4 align-middle ml-0.5 rounded-sm bg-sky-400 animate-pulse" />
       )}
     </div>
   );
@@ -294,72 +256,64 @@ function renderFormattedReply(text: string, streaming = false) {
 
 const uid = () => `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-/** Independent, movable floating Gemini dark-theme orb. */
+/** Floating dark obsidian orb inspired by ambient voice assistants. */
 const EclipseOrb: React.FC<{
   status: Status;
   open: boolean;
   faded: boolean;
-  dragging: boolean;
-  onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => void;
+  onClick: () => void;
   onPointerEnter: () => void;
-}> = ({ status, open, faded, dragging, onPointerDown, onPointerMove, onPointerUp, onPointerEnter }) => {
+}> = ({ status, open, faded, onClick, onPointerEnter }) => {
   const activeAnim = status === 'thinking' || status === 'listening' || status === 'speaking';
   return (
     <button
       type="button"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onClick={onClick}
       onPointerEnter={onPointerEnter}
-      aria-label={open ? 'Close Gemini overlay' : `Ask ${ASSISTANT_NAME} (drag to move)`}
-      title={`${ASSISTANT_NAME} — Tap to talk · Drag to move`}
-      className={`relative w-[52px] h-[52px] rounded-full overflow-hidden shadow-[0_10px_30px_rgba(0,0,0,0.65),0_0_20px_rgba(66,133,244,0.3)] ring-2 ring-[#5B8DEF]/80 transition-opacity duration-700 touch-none select-none hover:opacity-100 focus-visible:opacity-100 ${
-        dragging ? 'cursor-grabbing scale-105 opacity-100' : 'cursor-grab active:scale-95'
-      } ${faded && !dragging ? 'opacity-0' : 'opacity-100'}`}
+      aria-label={open ? 'Close Disha overlay' : `Ask ${ASSISTANT_NAME}`}
+      title={`${ASSISTANT_NAME} (A open · M mic)`}
+      className={`relative w-14 h-14 rounded-full overflow-hidden shadow-[0_10px_30px_rgba(0,0,0,0.75)] ring-1 ring-white/15 transition-all duration-700 active:scale-95 ${
+        faded ? 'opacity-[0.14] scale-95' : 'opacity-100 scale-100'
+      }`}
     >
-      {/* Deep Gemini dark base */}
-      <span className="absolute inset-0 bg-gradient-to-br from-[#0B101D] via-[#0F172A] to-[#1A1333]" />
+      {/* Deep obsidian base */}
+      <span className="absolute inset-0 bg-[#07070b]" />
 
-      {/* Gemini aurora rotating halo */}
+      {/* Rotating aurora crescent glow */}
       <span
-        className={`absolute -inset-3 rounded-full blur-md opacity-75 ${
+        className={`absolute -inset-3 rounded-full blur-md opacity-90 ${
           activeAnim ? 'eclipse-orb-glow-fast' : 'eclipse-orb-glow'
         }`}
         style={{
           background:
             status === 'listening'
-              ? 'conic-gradient(from 180deg, transparent 0deg, #10B981 120deg, #38BDF8 240deg, transparent 340deg)'
+              ? 'conic-gradient(from 180deg, transparent 0deg, transparent 120deg, #10b981 200deg, #22d3ee 260deg, transparent 320deg)'
               : status === 'thinking'
-                ? 'conic-gradient(from 180deg, #3B82F6 0deg, #8B5CF6 140deg, #EC4899 240deg, #60A5FA 360deg)'
-                : 'conic-gradient(from 180deg, transparent 0deg, #3B82F6 120deg, #8B5CF6 230deg, #38BDF8 300deg, transparent 360deg)',
+                ? 'conic-gradient(from 180deg, transparent 0deg, #8b5cf6 90deg, #38bdf8 200deg, #ec4899 300deg, transparent 360deg)'
+                : 'conic-gradient(from 180deg, transparent 0deg, transparent 130deg, #3b82f6 195deg, #22d3ee 235deg, #818cf8 275deg, transparent 330deg)',
         }}
       />
 
-      {/* Inner dark glass cap */}
+      {/* Glossy dark inner eclipse cap so the glow peeks softly from the lower edge */}
       <span
         className="absolute inset-[2px] rounded-full"
         style={{
           background:
-            'radial-gradient(circle at 35% 25%, rgba(30,41,59,0.95) 0%, rgba(15,23,42,0.97) 58%, rgba(11,16,29,0.99) 100%)',
+            'radial-gradient(circle at 50% 24%, #09090d 0%, #07070b 52%, rgba(7,7,11,0.58) 78%, rgba(56,189,248,0.18) 100%)',
         }}
       />
 
-      {/* Crisp Gemini gradient spark sign when idle; mic/waveform when active */}
-      <span className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none">
+      {/* Subtle status icon only when listening or open */}
+      <span className="relative z-10 w-full h-full flex items-center justify-center">
         {status === 'listening' ? (
-          <Mic className="w-6 h-6 text-emerald-400" strokeWidth={2.6} />
+          <Mic className="w-5 h-5 text-emerald-300 drop-shadow" />
         ) : status === 'speaking' ? (
           <span className="flex items-end gap-0.5 h-4">
-            <span className="w-1 h-2.5 rounded-full bg-[#60A5FA] animate-pulse" />
-            <span className="w-1 h-4 rounded-full bg-[#818CF8] animate-pulse [animation-delay:120ms]" />
-            <span className="w-1 h-2 rounded-full bg-[#C084FC] animate-pulse [animation-delay:240ms]" />
+            <span className="w-1 h-2.5 rounded-full bg-sky-300 animate-pulse" />
+            <span className="w-1 h-4 rounded-full bg-cyan-200 animate-pulse [animation-delay:120ms]" />
+            <span className="w-1 h-2 rounded-full bg-indigo-300 animate-pulse [animation-delay:240ms]" />
           </span>
-        ) : (
-          <AiSparkIcon className="w-7 h-7 drop-shadow-[0_0_8px_rgba(96,165,250,0.55)]" variant="gemini" />
-        )}
+        ) : null}
       </span>
     </button>
   );
@@ -367,28 +321,14 @@ const EclipseOrb: React.FC<{
 
 // ---------- main component ----------
 
-export const StudyBuddy: React.FC<StudyBuddyProps> = ({
-  fileName,
-  getPageContext,
-  hasDock,
-  inGutter = false,
-  openSignal = 0,
-}) => {
+export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext, hasDock }) => {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [faded, setFaded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const [orbPos, setOrbPos] = useState<OrbPos | null>(loadOrbPos);
-  const [isDraggingOrb, setIsDraggingOrb] = useState(false);
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-    moved: boolean;
-  } | null>(null);
+  const [orbPos, setOrbPos] = useState<{ x: number; y: number } | null>(loadSavedOrbPos);
+  const [draggingOrb, setDraggingOrb] = useState(false);
   const [status, setStatus] = useState<Status>('idle');
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
@@ -424,6 +364,16 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
   const audioFallbackTimerRef = useRef(0);
 
   const streamDoneRef = useRef(true);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressOrbClickRef = useRef(false);
+  const orbWrapRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<Msg[]>([]);
   messagesRef.current = messages;
   const statusRef = useRef<Status>('idle');
@@ -475,7 +425,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
 
   useEffect(() => {
     getVoicePlayer().setPace(voicePace);
-    liveClientRef.current?.sendPace(voicePace);
+    liveClientRef.current?.setPace(voicePace);
     try {
       localStorage.setItem(PACE_STORAGE_KEY, String(voicePace));
     } catch {
@@ -497,7 +447,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
       if (statusRef.current === 'idle' && !liveClientRef.current?.isActive()) {
         setFaded(true);
       }
-    }, 30_000);
+    }, 40_000);
   }, []);
 
   useEffect(() => {
@@ -505,18 +455,10 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
     return () => window.clearTimeout(fadeTimerRef.current);
   }, [poke, status, open, input, messages.length, liveState]);
 
-  useEffect(() => {
-    if (openSignal > 0) {
-      setDismissed(false);
-      setOpen(true);
-      poke();
-    }
-  }, [openSignal, poke]);
-
-  // Keep dragged orb inside the viewport when rotating phone / resizing window
+  // Keep a custom-placed AI orb safely inside the viewport if screen rotates or resizes
   useEffect(() => {
     const onResize = () => {
-      setOrbPos((prev) => (prev ? clampOrbPos(prev) : null));
+      setOrbPos((prev) => (prev ? clampOrbPos(prev.x, prev.y) : null));
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -893,6 +835,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
           setLiveState('connecting');
           setStatus('thinking');
         } else if (state === 'live') {
+          setVoiceError(null);
           setLiveState('live');
           setStatus('listening');
         } else {
@@ -1065,9 +1008,13 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
 
   const busy = status !== 'idle';
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
-  const orbBottom = hasDock && !inGutter ? 'bottom-[84px]' : 'bottom-4';
-  const cardBottom = hasDock ? 'bottom-[148px]' : 'bottom-[76px]';
-  const cardRightClass = inGutter ? 'sm:right-[78px]' : 'sm:right-4';
+  const orbBottom = hasDock ? 'bottom-[86px]' : 'bottom-5';
+  const cardBottom = hasDock ? 'bottom-[152px]' : 'bottom-[86px]';
+
+  const orbInUpperHalf =
+    orbPos !== null &&
+    typeof window !== 'undefined' &&
+    orbPos.y < window.innerHeight * 0.42;
 
   return (
     <>
@@ -1076,36 +1023,36 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
           onPointerDown={poke}
           onPointerEnter={poke}
           onFocusCapture={poke}
-          className={`fixed ${cardBottom} left-3 right-3 sm:left-auto ${cardRightClass} sm:w-[410px] z-[45] flex flex-col rounded-[28px] bg-[#0E1320]/96 backdrop-blur-2xl border-2 border-[#3B5998]/55 text-zinc-100 shadow-[0_24px_70px_rgba(0,0,0,0.75)] overflow-hidden transition-all duration-700 hover:opacity-100 focus-within:opacity-100 ${
-            faded ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          className={`fixed ${orbInUpperHalf ? 'top-[76px]' : cardBottom} left-3 right-3 sm:left-auto sm:right-4 sm:w-[410px] z-[45] flex flex-col rounded-[28px] bg-[#0B0B10]/94 backdrop-blur-2xl border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.75)] overflow-hidden transition-all duration-700 ${
+            faded ? 'opacity-[0.16]' : 'opacity-100'
           } ${expanded ? 'max-h-[68dvh] h-[520px]' : 'max-h-[46dvh]'}`}
         >
-          {/* Minimal Clean Gemini Dark Top Bar */}
-          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2 border-b border-white/[0.08]">
+          {/* Minimal Clean Top Bar */}
+          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
             {/* Fast / Strong / Live segmented toggle */}
-            <div className="inline-flex items-center p-0.5 rounded-full bg-white/[0.06] border border-white/10">
+            <div className="inline-flex items-center p-0.5 rounded-full bg-white/[0.06] border border-white/[0.06]">
               <button
                 type="button"
                 onClick={() => setMode('fast')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
                   mode === 'fast' && liveState === 'off'
-                    ? 'bg-[#1D2B4B] text-[#93C5FD] shadow-sm'
-                    : 'text-zinc-400 hover:text-[#93C5FD]'
+                    ? 'bg-sky-500/25 text-sky-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Zap className="w-3 h-3" strokeWidth={2.5} />
+                <Zap className="w-3 h-3" />
                 Fast
               </button>
               <button
                 type="button"
                 onClick={() => setMode('strong')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
                   mode === 'strong' && liveState === 'off'
-                    ? 'bg-[#291F4A] text-[#C4B5FD] shadow-sm'
-                    : 'text-zinc-400 hover:text-[#C4B5FD]'
+                    ? 'bg-violet-500/25 text-violet-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Brain className="w-3 h-3" strokeWidth={2.5} />
+                <Brain className="w-3 h-3" />
                 Strong
               </button>
               <button
@@ -1114,13 +1061,13 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                   if (liveState !== 'off') stopLive();
                   else startLive();
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                   liveState !== 'off'
-                    ? 'bg-emerald-500 text-white shadow-sm'
+                    ? 'bg-emerald-500/25 text-emerald-300'
                     : 'text-zinc-400 hover:text-emerald-300'
                 }`}
               >
-                <Radio className={`w-3 h-3 ${liveState === 'live' ? 'animate-pulse' : ''}`} strokeWidth={2.5} />
+                <Radio className={`w-3 h-3 ${liveState === 'live' ? 'animate-pulse' : ''}`} />
                 Live
               </button>
             </div>
@@ -1132,7 +1079,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 title={usePage ? 'Reading current PDF page' : 'Page vision off'}
                 aria-label="Toggle page context"
                 className={`p-1.5 rounded-full transition-colors ${
-                  usePage ? 'text-[#93C5FD] bg-[#1D2B4B]' : 'text-zinc-500 hover:text-zinc-200'
+                  usePage ? 'text-sky-400 bg-sky-500/12' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 {usePage ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
@@ -1152,7 +1099,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 title={voiceReply ? 'Gemini Eclipse voice on' : 'Voice reply off'}
                 aria-label="Toggle voice reply"
                 className={`p-1.5 rounded-full transition-colors ${
-                  voiceReply ? 'text-[#93C5FD] bg-[#1D2B4B]' : 'text-zinc-500 hover:text-zinc-200'
+                  voiceReply ? 'text-sky-400 bg-sky-500/12' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
                 {voiceReply ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
@@ -1163,7 +1110,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 onClick={cyclePace}
                 title="Change AI voice speed (0.75× – 2×)"
                 aria-label="Change voice speed"
-                className="px-2 py-1 rounded-full text-[11px] font-bold tabular-nums text-[#93C5FD] bg-[#1D2B4B] border border-[#5B8DEF]/40 hover:bg-[#25375F] transition-colors"
+                className="px-2 py-1 rounded-full text-[11px] font-semibold tabular-nums text-sky-300 bg-sky-500/12 border border-sky-400/20 hover:bg-sky-500/20 transition-colors"
               >
                 {voicePace}×
               </button>
@@ -1173,7 +1120,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 onClick={() => setExpanded((v) => !v)}
                 title={expanded ? 'Compact overlay' : 'Expand full chat'}
                 aria-label={expanded ? 'Collapse chat' : 'Expand chat'}
-                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors"
+                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
               >
                 {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
               </button>
@@ -1182,7 +1129,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 type="button"
                 onClick={() => setMenuOpen((v) => !v)}
                 aria-label="More options"
-                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors"
+                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
               >
                 <MoreVertical className="w-4 h-4" />
               </button>
@@ -1192,18 +1139,18 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 onClick={closePanel}
                 aria-label="Close AI"
                 title="Close"
-                className="w-7 h-7 rounded-full flex items-center justify-center bg-white/[0.08] border border-white/15 text-zinc-200 hover:bg-rose-500 hover:border-rose-400 hover:text-white transition-colors"
+                className="w-7 h-7 rounded-full flex items-center justify-center bg-white/[0.08] border border-white/15 text-zinc-200 hover:bg-rose-500/90 hover:border-rose-400/60 hover:text-white transition-colors"
               >
-                <X className="w-4 h-4" strokeWidth={2.5} />
+                <X className="w-4 h-4" />
               </button>
 
-              {/* Clean Dark Overflow Menu */}
+              {/* Clean Overflow Menu */}
               {menuOpen && (
-                <div className="absolute right-0 top-9 z-20 w-52 rounded-2xl bg-[#151C2C] border border-white/15 shadow-2xl p-1.5 space-y-1">
+                <div className="absolute right-0 top-9 z-20 w-52 rounded-2xl bg-[#16161d] border border-white/10 shadow-2xl p-1.5 space-y-1">
                   <div className="px-2.5 pt-1.5 pb-1">
                     <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1.5">
                       <span>AI voice speed</span>
-                      <span className="font-bold text-[#93C5FD] tabular-nums">{voicePace}×</span>
+                      <span className="font-semibold text-sky-400 tabular-nums">{voicePace}×</span>
                     </div>
                     <div className="grid grid-cols-5 gap-1">
                       {PACE_OPTIONS.map((p) => (
@@ -1211,10 +1158,10 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                           key={p}
                           type="button"
                           onClick={() => setVoicePace(p)}
-                          className={`py-1 rounded-lg text-[10.5px] font-semibold tabular-nums transition-colors ${
+                          className={`py-1 rounded-lg text-[10.5px] font-medium tabular-nums transition-colors ${
                             voicePace === p
-                              ? 'bg-[#1D2B4B] text-[#93C5FD] border border-[#5B8DEF]/50'
-                              : 'bg-white/[0.05] text-zinc-400 hover:text-white hover:bg-white/[0.1]'
+                              ? 'bg-sky-500/25 text-sky-200 border border-sky-400/30'
+                              : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08]'
                           }`}
                         >
                           {p}×
@@ -1222,7 +1169,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                       ))}
                     </div>
                   </div>
-                  <div className="h-px bg-white/10 mx-1.5" />
+                  <div className="h-px bg-white/[0.07] mx-1.5" />
                   <button
                     type="button"
                     onClick={() => {
@@ -1250,8 +1197,26 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06]"
                   >
                     <span>Mic language</span>
-                    <span className="font-bold text-[#93C5FD]">{lang === 'en-IN' ? 'EN' : 'HI'}</span>
+                    <span className="font-semibold text-sky-400">{lang === 'en-IN' ? 'EN' : 'HI'}</span>
                   </button>
+                  {orbPos && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrbPos(null);
+                        try {
+                          localStorage.removeItem(ORB_POS_STORAGE_KEY);
+                        } catch {
+                          // ignore
+                        }
+                        setMenuOpen(false);
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06]"
+                    >
+                      <span>Reset AI position</span>
+                      <span className="text-[10px] text-zinc-400">Corner</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1259,7 +1224,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                       setMessages([{ id: uid(), role: 'assistant', text: GREETING, local: true }]);
                       setMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-rose-400 hover:bg-rose-500/15"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Clear chat
@@ -1269,7 +1234,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
             </div>
           </div>
 
-          {/* Caption View OR Full Chat View */}
+          {/* Caption View (Compact, like screenshot) OR Full Chat View */}
           {!expanded ? (
             <div ref={scrollRef} className="px-5 py-2.5 overflow-y-auto overscroll-contain max-h-[28dvh]">
               {liveState !== 'off' ? (
@@ -1287,7 +1252,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                                 : 'bg-emerald-400 animate-pulse'
                         }`}
                       />
-                      <span className="text-zinc-200 font-semibold">
+                      <span className="text-zinc-300">
                         {liveState === 'connecting'
                           ? 'Connecting Gemini Live…'
                           : liveMuted
@@ -1312,14 +1277,14 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     )}
                   </div>
                   {liveUserText && (
-                    <p className="text-[13.5px] text-emerald-300 italic">{liveUserText}</p>
+                    <p className="text-[13.5px] text-emerald-300/90 italic">{liveUserText}</p>
                   )}
                   {liveAiText ? (
                     <div className="text-[15.5px] leading-[1.6] text-zinc-100">
                       {renderFormattedReply(liveAiText, status === 'speaking')}
                     </div>
                   ) : !liveUserText && lastAssistant?.text && !lastAssistant.local ? (
-                    <div className="text-[14.5px] leading-[1.55] text-zinc-300">
+                    <div className="text-[14.5px] leading-[1.55] text-zinc-300/90">
                       {renderFormattedReply(lastAssistant.text, false)}
                     </div>
                   ) : null}
@@ -1327,7 +1292,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
               ) : interim ? (
                 <p className="text-[16px] leading-relaxed text-emerald-300 italic">{interim}</p>
               ) : status === 'listening' ? (
-                <div className="flex items-center gap-2.5 py-2 text-[15px] text-emerald-300 font-medium">
+                <div className="flex items-center gap-2.5 py-2 text-[15px] text-emerald-300">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
                   <span>Listening… bolo apna question</span>
                 </div>
@@ -1343,9 +1308,9 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                   ) : (
                     <div className="flex items-center gap-2 py-2 text-sm text-zinc-400">
                       <span className="flex gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#60A5FA] animate-bounce" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#818CF8] animate-bounce [animation-delay:120ms]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#C084FC] animate-bounce [animation-delay:240ms]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-bounce" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-bounce [animation-delay:120ms]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-bounce [animation-delay:240ms]" />
                       </span>
                       <span>{mode === 'strong' ? 'Solving carefully…' : 'Thinking…'}</span>
                     </div>
@@ -1363,7 +1328,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                           const clean = speakable(spoken);
                           if (clean) player.enqueue(clean);
                         }}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#93C5FD] hover:text-white transition-colors"
+                        className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 transition-colors"
                       >
                         <Volume2 className="w-3 h-3" />
                         Listen
@@ -1371,7 +1336,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                       <button
                         type="button"
                         onClick={() => copyMessage(lastAssistant.id, lastAssistant.text)}
-                        className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-100 transition-colors"
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
                       >
                         {copiedId === lastAssistant.id ? (
                           <>
@@ -1389,7 +1354,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                   )}
                 </div>
               ) : (
-                <p className="text-[15.5px] leading-relaxed text-zinc-300">{GREETING}</p>
+                <p className="text-[15.5px] leading-relaxed text-zinc-400">{GREETING}</p>
               )}
             </div>
           ) : (
@@ -1408,8 +1373,8 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     <div
                       className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-relaxed break-words ${
                         m.role === 'user'
-                          ? 'bg-[#1D2B4B] border border-[#5B8DEF]/45 text-[#E8F0FE] font-medium rounded-br-sm'
-                          : 'bg-white/[0.06] border border-white/10 text-zinc-100 rounded-bl-sm'
+                          ? 'bg-sky-500/20 border border-sky-400/25 text-sky-50 rounded-br-sm'
+                          : 'bg-white/[0.04] border border-white/[0.06] text-zinc-100 rounded-bl-sm'
                       }`}
                     >
                       {m.role === 'user' ? (
@@ -1419,9 +1384,9 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                       ) : (
                         <div className="flex items-center gap-2 py-0.5 text-xs text-zinc-400">
                           <span className="flex gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#60A5FA] animate-bounce" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#818CF8] animate-bounce [animation-delay:120ms]" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#C084FC] animate-bounce [animation-delay:240ms]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-bounce" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-bounce [animation-delay:120ms]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-bounce [animation-delay:240ms]" />
                           </span>
                           <span>{m.mode === 'strong' ? 'Solving step-by-step…' : 'Replying…'}</span>
                         </div>
@@ -1431,7 +1396,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                       <button
                         type="button"
                         onClick={() => copyMessage(m.id, m.text)}
-                        className="mt-1 ml-1 inline-flex items-center gap-1 text-[10.5px] text-zinc-400 hover:text-zinc-100"
+                        className="mt-1 ml-1 inline-flex items-center gap-1 text-[10.5px] text-zinc-500 hover:text-zinc-300"
                       >
                         {copiedId === m.id ? (
                           <>
@@ -1451,7 +1416,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
               })}
               {interim && (
                 <div className="flex justify-end">
-                  <div className="max-w-[88%] rounded-2xl rounded-br-sm px-3.5 py-2 text-sm bg-[#1D2B4B] text-[#BFDBFE] italic">
+                  <div className="max-w-[88%] rounded-2xl rounded-br-sm px-3.5 py-2 text-sm bg-sky-500/25 text-sky-100 italic">
                     {interim}
                   </div>
                 </div>
@@ -1461,7 +1426,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
 
           {/* Crisp Quick Action Row */}
           {voiceError && (
-            <p className="px-4 pb-1 text-[11px] text-amber-300 font-medium">{voiceError}</p>
+            <p className="px-4 pb-1 text-[11px] text-amber-400">{voiceError}</p>
           )}
           <div className="flex gap-1.5 overflow-x-auto px-4 py-1.5 [scrollbar-width:none]">
             {QUICK_ACTIONS.map((q) => (
@@ -1470,14 +1435,14 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => send(q.prompt, q.preferredMode ?? mode)}
-                className="shrink-0 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-white/[0.06] border border-white/15 text-[#BFDBFE] hover:bg-[#1D2B4B] hover:border-[#5B8DEF]/50 disabled:opacity-35 transition-colors whitespace-nowrap"
+                className="shrink-0 px-3 py-1 rounded-full text-[11.5px] font-medium bg-white/[0.06] border border-white/[0.06] text-zinc-300 hover:bg-sky-500/20 hover:border-sky-400/30 hover:text-sky-200 disabled:opacity-35 transition-colors whitespace-nowrap"
               >
                 {q.label}
               </button>
             ))}
           </div>
 
-          {/* Clean Dark Input Row */}
+          {/* Clean Input Row */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1503,14 +1468,14 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     ? 'Ask a JEE problem…'
                     : 'Ask anything…'
               }
-              className="flex-1 min-w-0 rounded-full border-2 border-white/15 bg-[#151C2C] px-4 py-2 text-[13.5px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#5B8DEF] focus:bg-[#192238]"
+              className="flex-1 min-w-0 rounded-full border border-white/10 bg-white/[0.05] px-4 py-2 text-[13.5px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/50 focus:bg-white/[0.08]"
             />
             {liveState !== 'off' ? (
               input.trim() ? (
                 <button
                   type="submit"
                   aria-label="Send"
-                  className="w-9 h-9 rounded-full bg-[#3B82F6] text-white flex items-center justify-center shrink-0 hover:bg-[#2563EB] transition-colors shadow-sm"
+                  className="w-9 h-9 rounded-full bg-sky-500 text-white flex items-center justify-center shrink-0 hover:bg-sky-400 transition-colors"
                 >
                   <Send className="w-4 h-4" />
                 </button>
@@ -1528,7 +1493,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                       liveMuted
                         ? 'bg-zinc-800 border border-white/15 text-zinc-400'
-                        : 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
+                        : 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-300'
                     }`}
                   >
                     {liveMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1537,7 +1502,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                     type="button"
                     onClick={stopLive}
                     aria-label="End live call"
-                    className="w-9 h-9 rounded-full bg-rose-500 text-white flex items-center justify-center hover:bg-rose-400 transition-colors"
+                    className="w-9 h-9 rounded-full bg-rose-500/90 text-white flex items-center justify-center hover:bg-rose-400 transition-colors"
                   >
                     <PhoneOff className="w-4 h-4" />
                   </button>
@@ -1557,7 +1522,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 type="button"
                 onClick={stopEverything}
                 aria-label="Stop"
-                className="w-9 h-9 rounded-full bg-rose-500 text-white flex items-center justify-center shrink-0"
+                className="w-9 h-9 rounded-full bg-rose-500/90 text-white flex items-center justify-center shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -1565,7 +1530,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
               <button
                 type="submit"
                 aria-label="Send"
-                className="w-9 h-9 rounded-full bg-[#3B82F6] text-white flex items-center justify-center shrink-0 hover:bg-[#2563EB] transition-colors shadow-sm"
+                className="w-9 h-9 rounded-full bg-sky-500 text-white flex items-center justify-center shrink-0 hover:bg-sky-400 transition-colors"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -1575,7 +1540,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
                 onClick={startLive}
                 aria-label="Start Gemini Live voice"
                 title="Start real-time voice conversation"
-                className="w-9 h-9 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center shrink-0 hover:bg-emerald-500/30 transition-colors"
+                className="w-9 h-9 rounded-full bg-emerald-500/18 border border-emerald-400/30 text-emerald-300 flex items-center justify-center shrink-0 hover:bg-emerald-500/28 transition-colors"
               >
                 <Mic className="w-4 h-4" />
               </button>
@@ -1584,7 +1549,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
         </div>
       )}
 
-      {/* Independent, movable Gemini Dark-Theme Floating Orb — fades transparent after 30s idle */}
+      {/* Ambient Eclipse Floating Orb — draggable anywhere on screen, remembers position */}
       {dismissed && !open ? (
         <button
           type="button"
@@ -1592,113 +1557,117 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({
             setDismissed(false);
             poke();
           }}
-          aria-label="Show Gemini AI"
-          title="Show Gemini"
-          className={`fixed right-0 ${orbBottom} z-[46] h-12 w-6 rounded-l-full bg-[#0E1320]/95 border-y-2 border-l-2 border-[#5B8DEF]/80 flex items-center justify-center shadow-lg transition-opacity duration-700 hover:opacity-100 focus-visible:opacity-100 ${
-            faded ? 'opacity-0' : 'opacity-90'
+          aria-label="Show AI"
+          title="Show Disha"
+          className={`fixed right-0 ${orbBottom} z-[46] h-11 w-5 rounded-l-full bg-[#111119]/90 border-y border-l border-white/20 flex items-center justify-center shadow-lg transition-opacity duration-700 hover:opacity-100 ${
+            faded ? 'opacity-[0.14]' : 'opacity-45'
           }`}
         >
-          <span className="w-1.5 h-5 rounded-full bg-gradient-to-b from-[#60A5FA] via-[#818CF8] to-[#C084FC]" />
+          <span className="w-1 h-4 rounded-full bg-sky-400/80" />
         </button>
       ) : (
         <div
-          onPointerDown={poke}
+          ref={orbWrapRef}
           onPointerEnter={poke}
-          style={
-            orbPos
-              ? { left: `${orbPos.x}px`, top: `${orbPos.y}px` }
-              : undefined
-          }
-          className={`fixed ${
-            orbPos ? '' : `${inGutter ? 'right-2' : 'right-3'} ${orbBottom}`
-          } z-[46] group`}
+          onPointerDown={(e) => {
+            poke();
+            if ((e.target as HTMLElement).closest('[data-orb-close]')) return;
+            const rect = orbWrapRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            dragStateRef.current = {
+              pointerId: e.pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: rect.left,
+              origY: rect.top,
+              moved: false,
+            };
+            suppressOrbClickRef.current = false;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+          }}
+          onPointerMove={(e) => {
+            const ds = dragStateRef.current;
+            if (!ds || ds.pointerId !== e.pointerId) return;
+            const dx = e.clientX - ds.startX;
+            const dy = e.clientY - ds.startY;
+            if (!ds.moved && Math.hypot(dx, dy) < 8) return;
+            ds.moved = true;
+            setDraggingOrb(true);
+            setOrbPos(clampOrbPos(ds.origX + dx, ds.origY + dy));
+          }}
+          onPointerUp={(e) => {
+            const ds = dragStateRef.current;
+            if (!ds || ds.pointerId !== e.pointerId) return;
+            dragStateRef.current = null;
+            if (ds.moved) {
+              suppressOrbClickRef.current = true;
+              setDraggingOrb(false);
+              const dx = e.clientX - ds.startX;
+              const dy = e.clientY - ds.startY;
+              const finalPos = clampOrbPos(ds.origX + dx, ds.origY + dy);
+              setOrbPos(finalPos);
+              try {
+                localStorage.setItem(ORB_POS_STORAGE_KEY, JSON.stringify(finalPos));
+              } catch {
+                // ignore storage errors
+              }
+              window.setTimeout(() => {
+                suppressOrbClickRef.current = false;
+              }, 80);
+            }
+          }}
+          onPointerCancel={() => {
+            dragStateRef.current = null;
+            setDraggingOrb(false);
+          }}
+          style={orbPos ? { left: orbPos.x, top: orbPos.y } : undefined}
+          className={`fixed z-[46] flex items-center gap-1.5 touch-none select-none ${
+            orbPos ? '' : `right-3.5 ${orbBottom}`
+          } ${draggingOrb ? 'cursor-grabbing scale-105' : 'cursor-grab transition-transform duration-150'}`}
         >
-          <div className="relative">
-            <EclipseOrb
-              status={status}
-              open={open}
-              faded={faded}
-              dragging={isDraggingOrb}
-              onPointerEnter={poke}
-              onPointerDown={(e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const rect = e.currentTarget.getBoundingClientRect();
-                dragRef.current = {
-                  pointerId: e.pointerId,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  originX: rect.left,
-                  originY: rect.top,
-                  moved: false,
-                };
-                poke();
-              }}
-              onPointerMove={(e) => {
-                const d = dragRef.current;
-                if (!d || d.pointerId !== e.pointerId) return;
-                const dx = e.clientX - d.startX;
-                const dy = e.clientY - d.startY;
-                if (!d.moved && Math.hypot(dx, dy) > 6) {
-                  d.moved = true;
-                  setIsDraggingOrb(true);
-                }
-                if (d.moved) {
-                  const next = clampOrbPos({ x: d.originX + dx, y: d.originY + dy });
-                  setOrbPos(next);
-                }
-              }}
-              onPointerUp={(e) => {
-                const d = dragRef.current;
-                if (!d || d.pointerId !== e.pointerId) return;
-                dragRef.current = null;
-                setIsDraggingOrb(false);
-                if (d.moved) {
-                  setOrbPos((curr) => {
-                    if (curr) {
-                      try {
-                        localStorage.setItem(ORB_POS_KEY, JSON.stringify(curr));
-                      } catch {
-                        // ignore storage errors
-                      }
-                    }
-                    return curr;
-                  });
-                  poke();
-                  return;
-                }
-                // Regular tap: toggle/start Gemini Live voice conversation
-                getVoicePlayer().unlock();
-                if (liveState !== 'off') {
-                  stopLive();
-                } else if (status === 'listening') {
-                  stopListening();
-                } else if (status === 'speaking' || status === 'thinking') {
-                  stopEverything();
-                } else {
-                  startLive();
-                }
-                poke();
-              }}
-            />
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (open || liveState !== 'off' || status !== 'idle') {
-                  closePanel();
-                } else {
-                  setDismissed(true);
-                }
-              }}
-              aria-label={open ? 'Close AI' : 'Hide AI'}
-              title={open ? 'Close AI' : 'Hide AI'}
-              className={`absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#151C2C] border border-[#5B8DEF]/70 text-zinc-200 hover:bg-rose-500 hover:border-rose-400 hover:text-white flex items-center justify-center shadow-md transition-opacity duration-700 active:scale-90 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100 ${
-                faded && !isDraggingOrb ? 'opacity-0' : 'opacity-100'
-              }`}
-            >
-              <X className="w-3 h-3" strokeWidth={2.75} />
-            </button>
-          </div>
+          <EclipseOrb
+            status={status}
+            open={open}
+            faded={faded && !draggingOrb}
+            onPointerEnter={poke}
+            onClick={() => {
+              if (suppressOrbClickRef.current) return;
+              getVoicePlayer().unlock();
+              if (liveState !== 'off') {
+                stopLive();
+              } else if (status === 'listening') {
+                stopListening();
+              } else if (status === 'speaking' || status === 'thinking') {
+                stopEverything();
+              } else {
+                // Immediately launch real-time Gemini Live (Eclipse voice) conversation on tap
+                startLive();
+              }
+              poke();
+            }}
+          />
+          <button
+            type="button"
+            data-orb-close="true"
+            onClick={() => {
+              if (open || liveState !== 'off' || status !== 'idle') {
+                closePanel();
+              } else {
+                setDismissed(true);
+              }
+            }}
+            aria-label={open ? 'Close AI' : 'Hide AI'}
+            title={open ? 'Close AI' : 'Hide AI'}
+            className={`w-6 h-6 rounded-full bg-[#15151f]/95 border border-white/25 text-zinc-200 hover:bg-rose-500 hover:border-rose-400 hover:text-white flex items-center justify-center shadow-[0_4px_14px_rgba(0,0,0,0.65)] transition-all duration-700 active:scale-90 ${
+              faded && !draggingOrb ? 'opacity-[0.14]' : 'opacity-90'
+            }`}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </>

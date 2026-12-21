@@ -52,7 +52,7 @@ export const OpenWithSheet: React.FC<OpenWithSheetProps> = ({
     {
       id: 'documents-preview',
       label: 'Documents',
-      sublabel: 'External App',
+      sublabel: 'Quick Preview',
       renderIcon: () => (
         <div className="w-[54px] h-[54px] rounded-[14px] bg-white flex items-center justify-center shadow-sm">
           <svg viewBox="0 0 40 40" className="w-9 h-9" fill="none">
@@ -97,7 +97,7 @@ export const OpenWithSheet: React.FC<OpenWithSheetProps> = ({
     {
       id: 'drive-viewer',
       label: 'Drive',
-      sublabel: 'External App',
+      sublabel: 'Drive PDF Viewer',
       renderIcon: () => (
         <div className="w-[54px] h-[54px] rounded-[14px] bg-white flex items-center justify-center shadow-sm">
           <svg viewBox="0 0 40 40" className="w-9 h-9" fill="none">

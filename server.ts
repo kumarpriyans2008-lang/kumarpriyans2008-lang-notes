@@ -196,17 +196,7 @@ function getLiveAi(apiKey: string): GoogleGenAI {
   return sharedLiveClient;
 }
 
-function buildLiveSystemInstruction(pace = 2, fileName = '', pageNumber: number | null = null): string {
-  const paceCue =
-    pace <= 0.85
-      ? 'Speak slowly, calmly, and very clearly with natural pauses.'
-      : pace <= 1.05
-        ? 'Speak at a natural, relaxed conversational pace.'
-        : pace <= 1.3
-          ? 'Speak at a slightly brisk, energetic, and crisp pace.'
-          : pace <= 1.65
-            ? 'Speak fast and fluidly at roughly 1.5x pace like quick exam revision while staying crystal clear.'
-            : 'Speak rapidly and fluidly at roughly double conversational speed (2x pace), super crisp, energetic, and crystal clear with minimal pauses — like rapid revision while staying completely natural and human.';
+function buildLiveSystemInstruction(_pace = 1, fileName = '', pageNumber: number | null = null): string {
   const docInfo = fileName
     ? `\nThe student currently has "${fileName}"${pageNumber ? ` (page ${pageNumber})` : ''} open. When an image frame arrives, inspect it carefully and refer to it naturally.`
     : '';
@@ -215,7 +205,7 @@ function buildLiveSystemInstruction(pace = 2, fileName = '', pageNumber: number 
 - Speak naturally with relaxed human warmth, gentle intonation, and smooth phrasing — never sound robotic, stiff, or scripted. Never read out markdown symbols, asterisks, or raw punctuation.
 - Keep replies concise, direct, and conversational (1 to 3 short spoken sentences) so the student can interrupt or reply freely. Only go step-by-step if they ask to solve a full problem.
 - Verify maths, signs, and units carefully before speaking.
-- ${paceCue}${docInfo}`;
+- Speak at a natural, relaxed conversational pace.${docInfo}`;
 }
 
 function writeTtsCache(key: string, entry: { pcm: Buffer; voice: string; model: string; sampleRate: number }) {
@@ -670,25 +660,25 @@ async function start() {
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {
+    process.env.DISABLE_HMR = 'true';
     const { createServer } = await import('vite');
     const vite = await createServer({
       server: {
         middlewareMode: true,
+        ws: false,
         hmr: false,
       },
       appType: 'spa',
     });
-    // HMR is disabled in dev middleware mode, and the HTTP upgrade handler rejects non-/live
-    // sockets. Serve /@vite/client with a silent no-op transport so it never opens a doomed
-    // WebSocket or logs "WebSocket closed without opened." / "SendBeforeConnectError".
+    // Keep Vite's real style/error helpers intact while skipping the blocked HMR socket in AI Studio
     app.get('/@vite/client', async (_req, res, next) => {
       try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (!result) return next();
-        const patched = result.code.replace(
-          'const createWebSocketModuleRunnerTransport = (options) => {',
-          'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, send() {} }); const _unusedCreateWsTransport = (options) => {'
-        );
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed?.code) return next();
+        const patched = transformed.code
+          .replace('await wsTransport.connect(handlers);', 'return;')
+          .replace('ws.send(JSON.stringify(data));', 'ws?.send(JSON.stringify(data));')
+          .replace('wsTransport.send(data);', 'return;');
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
         res.send(patched);
@@ -699,8 +689,17 @@ async function start() {
     app.use(vite.middlewares);
   } else {
     const dist = path.join(process.cwd(), 'dist');
-    app.use(express.static(dist));
+    app.use(
+      express.static(dist, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(dist, 'index.html'));
     });
   }
@@ -731,9 +730,36 @@ async function start() {
     let session: any = null;
     let sessionPromise: Promise<any> | null = null;
     let closed = false;
+    let isAlive = true;
     let currentFile = '';
     let currentPage: number | null = null;
     let currentPace = 1;
+
+    // Keep mobile carrier NATs & Cloud Run proxies from closing idle voice sockets
+    clientWs.on('pong', () => {
+      isAlive = true;
+    });
+    const pingInterval = setInterval(() => {
+      if (closed || clientWs.readyState !== 1) {
+        clearInterval(pingInterval);
+        return;
+      }
+      if (!isAlive) {
+        try {
+          clientWs.terminate();
+        } catch {
+          // ignore
+        }
+        clearInterval(pingInterval);
+        return;
+      }
+      isAlive = false;
+      try {
+        clientWs.ping();
+      } catch {
+        // ignore
+      }
+    }, 20_000);
 
     const sendSafe = (payload: Record<string, unknown>) => {
       if (clientWs.readyState === 1) {
@@ -780,6 +806,10 @@ async function start() {
             },
             onmessage: (message: LiveServerMessage) => {
               if (closed) return;
+              const goAway = (message as any)?.goAway;
+              if (goAway) {
+                sendSafe({ type: 'goAway', timeLeft: goAway?.timeLeft || '' });
+              }
               const content = message.serverContent;
               if (content?.inputTranscription?.text) {
                 sendSafe({ type: 'userText', text: content.inputTranscription.text });
@@ -813,9 +843,13 @@ async function start() {
             },
             onclose: (ev: any) => {
               if (!closed) {
-                sendSafe({ type: 'closed', reason: ev?.reason || '' });
+                const code = Number(ev?.code) || 0;
+                const reason = String(ev?.reason || '');
+                console.warn(`[live] upstream closed code=${code} reason=${reason}`);
+                sendSafe({ type: 'closed', code, reason });
               }
               closed = true;
+              clearInterval(pingInterval);
             },
           },
         })
@@ -844,10 +878,16 @@ async function start() {
 
     clientWs.on('message', (raw) => {
       if (closed) return;
+      isAlive = true;
       let msg: any;
       try {
         msg = JSON.parse(raw.toString());
       } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        sendSafe({ type: 'pong' });
         return;
       }
 
@@ -884,10 +924,9 @@ async function start() {
           } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
             s.sendRealtimeInput({ text: msg.text.trim().slice(0, 1000) });
           } else if (msg.type === 'pace' && typeof msg.pace === 'number') {
+            // Pace is applied smoothly client-side with pitch-preserving time stretching
+            // so we never disrupt or drop the active Live voice session with sendContextUpdate.
             currentPace = Math.min(2, Math.max(0.75, msg.pace));
-            s.sendContextUpdate?.({
-              systemInstruction: buildLiveSystemInstruction(currentPace, currentFile, currentPage),
-            });
           }
         })
         .catch(() => {});
@@ -896,6 +935,7 @@ async function start() {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      clearInterval(pingInterval);
       if (session) {
         try {
           session.close();

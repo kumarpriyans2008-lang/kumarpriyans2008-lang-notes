@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { PDFDocument } from 'pdf-lib';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -81,7 +80,6 @@ import {
   sharePdfFile,
   triggerBlobDownload,
 } from './services/pdfExport';
-import { ensureStarterWorkspaceLocal } from './services/samplePdfFactory';
 import {
   FOLDER_THEME_LIST,
   resolveChapterTheme,
@@ -188,16 +186,27 @@ export default function App() {
   const [lockedFilePrompt, setLockedFilePrompt] = useState<NoteFileItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // Warm up the PDF viewer chunk once the file list is on screen so the first open is instant
+  // Warm up the PDF viewer chunk and worker script once the file list is ready so the first open is instant
   useEffect(() => {
+    if (loadingLocal) return;
+    const warm = () => {
+      void loadPdfViewer();
+      fetch('/pdf.worker.min.mjs', { priority: 'low' } as RequestInit).catch(() => {});
+    };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
     };
-    if (w.requestIdleCallback) w.requestIdleCallback(() => void loadPdfViewer(), { timeout: 4000 });
-    else setTimeout(() => void loadPdfViewer(), 1500);
-  }, []);
+    if (w.requestIdleCallback) {
+      w.requestIdleCallback(warm, { timeout: 3000 });
+    } else {
+      window.setTimeout(warm, 900);
+    }
+  }, [loadingLocal]);
 
   // Active PDF Reader / Quick Preview
+  const [openingFile, setOpeningFile] = useState<NoteFileItem | null>(null);
+  const openRequestIdRef = useRef(0);
+  const lastPdfBufferRef = useRef<{ fileId: string; buffer: ArrayBuffer } | null>(null);
   const [activeViewer, setActiveViewer] = useState<{
     file: NoteFileItem;
     buffer: ArrayBuffer;
@@ -205,6 +214,10 @@ export default function App() {
     viewerLabel?: string;
     initialTool: ToolMode;
   } | null>(null);
+  const activeViewerAnnotations = useMemo(
+    () => (activeViewer ? annotations.filter((a) => a.fileId === activeViewer.file.id) : []),
+    [activeViewer, annotations]
+  );
   const [handoffModal, setHandoffModal] = useState<{
     appName: string;
     appUrl: string;
@@ -214,21 +227,19 @@ export default function App() {
     blobUrl: string;
   } | null>(null);
   const [downloadSheet, setDownloadSheet] = useState<{
-    title?: string;
     filename: string;
     blobUrl: string;
     sizeBytes: number;
     bytes: Uint8Array | ArrayBuffer;
     subtitle: string;
-    externalAppLabel?: string;
-    externalAppUrl?: string;
-    sourceFile?: NoteFileItem;
-    sourceBuffer?: ArrayBuffer;
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
+  const viewerBackInterceptorRef = useRef<(() => boolean) | null>(null);
+  const hasHistorySentinelRef = useRef(false);
+  const ignoringAutoBackRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -253,29 +264,61 @@ export default function App() {
       metaTheme.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff');
     }
     void setSetting('theme', theme);
+    try {
+      localStorage.setItem('notes_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
   }, [theme]);
 
-  // Initial local IndexedDB hydration (works 100% offline)
+  // Initial local IndexedDB hydration (parallelized, works 100% offline)
   useEffect(() => {
     let active = true;
     async function init() {
-      const savedTheme = await getSetting<ThemeMode>('theme');
-      if (savedTheme && active) setTheme(savedTheme);
+      let alreadySeededFast = false;
+      try {
+        alreadySeededFast = localStorage.getItem('notes_seeded_v1') === '1';
+      } catch {
+        alreadySeededFast = false;
+      }
 
-      const savedFolderThemes = await getSetting<Record<string, FolderThemeId>>('folderThemes');
-      if (savedFolderThemes && active) setFolderThemes(savedFolderThemes);
+      if (!alreadySeededFast) {
+        const { ensureStarterWorkspaceLocal } = await import('./services/samplePdfFactory');
+        await ensureStarterWorkspaceLocal();
+      }
 
-      const savedSortMode = await getSetting<FileSortMode>('fileSortMode');
-      if (savedSortMode && active) setFileSortMode(savedSortMode);
-
-      await ensureStarterWorkspaceLocal();
-      const [localFolders, localFiles, localAnns] = await Promise.all([
-        getAllFolders(),
-        getAllFiles(),
-        getAllAnnotations(),
-      ]);
+      const [savedTheme, savedFolderThemes, savedSortMode, localFolders, localFiles, localAnns] =
+        await Promise.all([
+          getSetting<ThemeMode>('theme'),
+          getSetting<Record<string, FolderThemeId>>('folderThemes'),
+          getSetting<FileSortMode>('fileSortMode'),
+          getAllFolders(),
+          getAllFiles(),
+          getAllAnnotations(),
+        ]);
 
       if (!active) return;
+      // Always launch in dark mode; users can still toggle light mode within a session
+      if (savedFolderThemes) setFolderThemes(savedFolderThemes);
+      if (savedSortMode) setFileSortMode(savedSortMode);
+
+      if (localFolders.length === 0 && alreadySeededFast) {
+        const { ensureStarterWorkspaceLocal } = await import('./services/samplePdfFactory');
+        await ensureStarterWorkspaceLocal();
+        const [f2, files2, anns2] = await Promise.all([
+          getAllFolders(),
+          getAllFiles(),
+          getAllAnnotations(),
+        ]);
+        if (!active) return;
+        setFolders(f2);
+        setFiles(files2);
+        setAnnotations(anns2);
+        if (!f2.some((f) => f.id === 'folder_maths')) setCurrentFolderId('root');
+        setLoadingLocal(false);
+        return;
+      }
+
       setFolders(localFolders);
       setFiles(localFiles);
       setAnnotations(localAnns);
@@ -500,6 +543,7 @@ export default function App() {
       sidebarFilter === 'browse' ? currentFolderId : 'root';
     const created: NoteFileItem[] = [];
 
+    const { PDFDocument } = await import('pdf-lib');
     for (const rawFile of approvedFiles) {
       const ab = await rawFile.arrayBuffer();
       let pageCount = 1;
@@ -598,10 +642,21 @@ export default function App() {
     );
   };
 
-  // Load PDF buffer (from IndexedDB offline cache or pull chunks from Firestore)
+  // Load PDF buffer (in-memory last-file hit -> IndexedDB offline cache -> cloud pull)
   const resolveFileBuffer = async (file: NoteFileItem): Promise<ArrayBuffer | null> => {
+    if (lastPdfBufferRef.current?.fileId === file.id) {
+      return lastPdfBufferRef.current.buffer;
+    }
+
+    const remember = (buf: ArrayBuffer) => {
+      if (buf.byteLength <= 40 * 1024 * 1024) {
+        lastPdfBufferRef.current = { fileId: file.id, buffer: buf };
+      }
+      return buf;
+    };
+
     const localBlob = await getPdfBlob(file.id);
-    if (localBlob) return localBlob;
+    if (localBlob) return remember(localBlob);
 
     if (user && user.emailVerified && navigator.onLine) {
       showToast('Downloading cached PDF from cloud...');
@@ -610,53 +665,46 @@ export default function App() {
         const updated: NoteFileItem = { ...file, offlineCached: true };
         await putFile(updated);
         setFiles((prev) => prev.map((f) => (f.id === file.id ? updated : f)));
-        return cloudBlob;
+        return remember(cloudBlob);
       }
     }
     return null;
   };
 
-  // Open file (respecting selective access gate; always starts in Read mode)
+  // Open file (instant dark shell feedback; fetches buffer and viewer chunk in parallel)
   const openFileInViewer = async (file: NoteFileItem, previewOnly = false) => {
     if (!file.accessGranted) {
       setLockedFilePrompt(file);
       return;
     }
-    const buf = await resolveFileBuffer(file);
-    if (!buf) {
-      showToast('Offline binary not cached yet. Connect to sync or re-import.');
-      return;
+    const reqId = ++openRequestIdRef.current;
+    setOpeningFile(file);
+    try {
+      const [buf] = await Promise.all([resolveFileBuffer(file), loadPdfViewer()]);
+      if (reqId !== openRequestIdRef.current) return;
+      if (!buf) {
+        showToast('Offline binary not cached yet. Connect to sync or re-import.');
+        return;
+      }
+      setActiveViewer({ file, buffer: buf, previewOnly, initialTool: 'hand' });
+    } finally {
+      if (reqId === openRequestIdRef.current) {
+        setOpeningFile(null);
+      }
     }
-    setActiveViewer({ file, buffer: buf, previewOnly, initialTool: 'hand' });
   };
 
   const openDownloadLinkSheet = useCallback(
-    (
-      filename: string,
-      bytes: Uint8Array | ArrayBuffer,
-      subtitle: string,
-      extra?: {
-        title?: string;
-        externalAppLabel?: string;
-        externalAppUrl?: string;
-        sourceFile?: NoteFileItem;
-        sourceBuffer?: ArrayBuffer;
-      }
-    ) => {
+    (filename: string, bytes: Uint8Array | ArrayBuffer, subtitle: string) => {
       setDownloadSheet((prev) => {
         if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
         const blobUrl = createPdfBlobUrl(bytes);
         return {
-          title: extra?.title,
           filename: filename.endsWith('.pdf') ? filename : `${filename}.pdf`,
           blobUrl,
           sizeBytes: bytes.byteLength,
           bytes,
           subtitle,
-          externalAppLabel: extra?.externalAppLabel,
-          externalAppUrl: extra?.externalAppUrl,
-          sourceFile: extra?.sourceFile,
-          sourceBuffer: extra?.sourceBuffer,
         };
       });
     },
@@ -695,44 +743,24 @@ export default function App() {
             initialTool: 'hand',
           });
           break;
-        case 'documents-preview': {
-          const res = await sharePdfFile(file.name, buf, { fallbackDownload: false });
-          if (res === 'shared') {
-            showToast('Opened in external app chooser.');
-          } else if (res === 'unsupported') {
-            openDownloadLinkSheet(
-              file.name,
-              buf,
-              'Tap Open in Another App to hand this PDF directly to Documents, Files, or your phone’s PDF viewer, or open it in a new browser tab.',
-              {
-                title: 'Open with Documents Preview',
-                sourceFile: file,
-                sourceBuffer: buf,
-              }
-            );
-          }
+        case 'documents-preview':
+          setActiveViewer({
+            file,
+            buffer: buf,
+            previewOnly: true,
+            viewerLabel: 'Documents Preview',
+            initialTool: 'hand',
+          });
           break;
-        }
-        case 'drive-viewer': {
-          const res = await sharePdfFile(file.name, buf, { fallbackDownload: false });
-          if (res === 'shared') {
-            showToast('Opened app chooser — select Google Drive.');
-          } else if (res === 'unsupported') {
-            openDownloadLinkSheet(
-              file.name,
-              buf,
-              'Tap Open in Another App and pick Google Drive from your phone’s share sheet, or open the Drive app directly below.',
-              {
-                title: 'Open with Google Drive',
-                externalAppLabel: 'Open Drive App',
-                externalAppUrl: 'https://drive.google.com/drive/my-drive',
-                sourceFile: file,
-                sourceBuffer: buf,
-              }
-            );
-          }
+        case 'drive-viewer':
+          setActiveViewer({
+            file,
+            buffer: buf,
+            previewOnly: true,
+            viewerLabel: 'Drive PDF Viewer',
+            initialTool: 'hand',
+          });
           break;
-        }
         case 'files-google':
           triggerBlobDownload(file.name, buf);
           openDownloadLinkSheet(file.name, buf, 'Ready to save via Files or open in browser');
@@ -809,6 +837,9 @@ export default function App() {
   const handleDeleteSelected = async () => {
     const ids = Array.from(selectedFileIds);
     for (const id of ids) {
+      if (lastPdfBufferRef.current?.fileId === id) {
+        lastPdfBufferRef.current = null;
+      }
       await deleteFileLocal(id);
       if (user && user.emailVerified && navigator.onLine) {
         void deleteFileInCloud(user.uid, id);
@@ -919,6 +950,149 @@ export default function App() {
       setSelectedFileIds(new Set());
     }
   };
+
+  // True whenever pressing phone Back should step back inside the app instead of closing it
+  const canStepBack =
+    !!downloadSheet ||
+    !!handoffModal ||
+    appLinkOpen ||
+    !!moveModalFileIds ||
+    !!tagModalFileIds ||
+    newFolderOpen ||
+    !!lockedFilePrompt ||
+    !!openWithFile ||
+    vaultModalOpen ||
+    importCandidates.length > 0 ||
+    !!activeViewer ||
+    moreMenuOpen ||
+    addMenuOpen ||
+    bottomMoreOpen ||
+    searchOpen ||
+    selectionMode ||
+    sidebarFilter !== 'browse' ||
+    !!(currentFolder && currentFolder.parentId);
+
+  const popBackRef = useRef<() => boolean>(() => false);
+  popBackRef.current = () => {
+    if (downloadSheet) {
+      closeDownloadLinkSheet();
+      return true;
+    }
+    if (handoffModal) {
+      if (handoffModal.blobUrl) URL.revokeObjectURL(handoffModal.blobUrl);
+      setHandoffModal(null);
+      return true;
+    }
+    if (appLinkOpen) {
+      setAppLinkOpen(false);
+      return true;
+    }
+    if (moveModalFileIds) {
+      setMoveModalFileIds(null);
+      return true;
+    }
+    if (tagModalFileIds) {
+      setTagModalFileIds(null);
+      return true;
+    }
+    if (newFolderOpen) {
+      setNewFolderOpen(false);
+      return true;
+    }
+    if (lockedFilePrompt) {
+      setLockedFilePrompt(null);
+      return true;
+    }
+    if (openWithFile) {
+      setOpenWithFile(null);
+      return true;
+    }
+    if (vaultModalOpen) {
+      setVaultModalOpen(false);
+      return true;
+    }
+    if (importCandidates.length > 0) {
+      setImportCandidates([]);
+      return true;
+    }
+    if (activeViewer) {
+      if (viewerBackInterceptorRef.current?.()) {
+        return true;
+      }
+      setActiveViewer(null);
+      return true;
+    }
+    if (moreMenuOpen || addMenuOpen || bottomMoreOpen) {
+      setMoreMenuOpen(false);
+      setAddMenuOpen(false);
+      setBottomMoreOpen(false);
+      return true;
+    }
+    if (searchOpen) {
+      setSearchOpen(false);
+      setSearchQuery('');
+      return true;
+    }
+    if (selectionMode) {
+      setSelectedFileIds(new Set());
+      return true;
+    }
+    if (sidebarFilter !== 'browse') {
+      setSidebarFilter('browse');
+      return true;
+    }
+    if (currentFolder && currentFolder.parentId) {
+      setCurrentFolderId(currentFolder.parentId);
+      setSelectedFileIds(new Set());
+      return true;
+    }
+    return false;
+  };
+
+  // Sync a single sentinel history entry so Android Back button steps inside the app
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (canStepBack && !hasHistorySentinelRef.current) {
+      try {
+        window.history.pushState({ notesBackGuard: true }, '');
+        hasHistorySentinelRef.current = true;
+      } catch {
+        // ignore restricted history environments
+      }
+    } else if (!canStepBack && hasHistorySentinelRef.current) {
+      hasHistorySentinelRef.current = false;
+      ignoringAutoBackRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        ignoringAutoBackRef.current = false;
+      }
+    }
+  }, [canStepBack]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (ignoringAutoBackRef.current) {
+        ignoringAutoBackRef.current = false;
+        return;
+      }
+      const handled = popBackRef.current();
+      if (handled) {
+        // Keep the sentinel pushed so the next hardware Back tap also steps inside the app
+        try {
+          window.history.pushState({ notesBackGuard: true }, '');
+          hasHistorySentinelRef.current = true;
+        } catch {
+          hasHistorySentinelRef.current = false;
+        }
+      } else {
+        hasHistorySentinelRef.current = false;
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const activeChapterTheme = useMemo(() => {
     if (sidebarFilter !== 'browse' || currentFolderId === 'root') {
@@ -1153,7 +1327,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar: Switches cleanly between Selection Bar (Screenshot 2) and Normal Bar (Screenshot 1) */}
         {selectionMode ? (
-          <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 flex items-center justify-between bg-white/95 dark:bg-black/95 backdrop-blur-md">
+          <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top)] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 flex items-center justify-between bg-white/95 dark:bg-black/95 backdrop-blur-md">
             <button
               type="button"
               onClick={() => setSelectedFileIds(new Set())}
@@ -1173,7 +1347,7 @@ export default function App() {
             </button>
           </header>
         ) : (
-          <header className="sticky top-0 z-30 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 bg-transparent backdrop-blur-md">
+          <header className="sticky top-0 z-30 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 flex items-center justify-between gap-3 bg-transparent backdrop-blur-md">
             <div className="flex items-center gap-3.5 min-w-0">
               {(currentFolderId !== 'root' || sidebarFilter !== 'browse') && (
                 <button
@@ -2109,7 +2283,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Direct PDF Download & External App Handoff Sheet */}
+      {/* Direct PDF Download Link Sheet */}
       {downloadSheet && (
         <div
           className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4"
@@ -2121,9 +2295,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="text-base font-semibold truncate">
-                  {downloadSheet.title || 'Download & Open PDF'}
-                </h3>
+                <h3 className="text-base font-medium truncate">Download &amp; Open PDF</h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
                   {downloadSheet.filename} · {formatFileSize(downloadSheet.sizeBytes)}
                 </p>
@@ -2139,85 +2311,40 @@ export default function App() {
             </div>
 
             <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
-              {downloadSheet.subtitle}
+              {downloadSheet.subtitle}. Tap <strong>Download PDF File</strong> to save it directly to your device, or <strong>Open Link in Browser</strong> if you are using an in-app preview.
             </p>
 
-            <div className="grid grid-cols-1 gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await sharePdfFile(downloadSheet.filename, downloadSheet.bytes, {
-                    fallbackDownload: false,
-                  });
-                  if (res === 'shared') {
-                    showToast('Opened in external app.');
-                    closeDownloadLinkSheet();
-                  } else if (res === 'unsupported') {
-                    showToast('Device share menu blocked in this preview — use Open in Browser or Download.');
-                  }
-                }}
-                className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-[#0A84FF] text-white text-sm font-semibold hover:opacity-90 min-h-[46px]"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <a
+                href={downloadSheet.blobUrl}
+                download={downloadSheet.filename}
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-[#0A84FF] text-white text-sm font-medium hover:opacity-90 min-h-[46px]"
+              >
+                <Download className="w-4 h-4" />
+                Download PDF File
+              </a>
+              <a
+                href={downloadSheet.blobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-white text-sm font-medium hover:bg-slate-200 dark:hover:bg-zinc-700 min-h-[46px]"
               >
                 <ExternalLink className="w-4 h-4" />
-                Open in Another App (Share Sheet)
-              </button>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <a
-                  href={downloadSheet.blobUrl}
-                  download={downloadSheet.filename}
-                  className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-white text-xs font-semibold hover:bg-slate-200 dark:hover:bg-zinc-700 min-h-[44px]"
-                >
-                  <Download className="w-4 h-4" />
-                  Download PDF
-                </a>
-                {downloadSheet.externalAppUrl ? (
-                  <a
-                    href={downloadSheet.externalAppUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 min-h-[44px]"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    {downloadSheet.externalAppLabel || 'Open App'}
-                  </a>
-                ) : (
-                  <a
-                    href={downloadSheet.blobUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-white text-xs font-semibold hover:bg-slate-200 dark:hover:bg-zinc-700 min-h-[44px]"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    Open in Browser
-                  </a>
-                )}
-              </div>
+                Open Link in Browser
+              </a>
             </div>
 
             <div className="flex items-center justify-between pt-1">
-              {downloadSheet.sourceFile && downloadSheet.sourceBuffer ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const f = downloadSheet.sourceFile!;
-                    const b = downloadSheet.sourceBuffer!;
-                    closeDownloadLinkSheet();
-                    setActiveViewer({
-                      file: f,
-                      buffer: b,
-                      previewOnly: false,
-                      viewerLabel: 'Notes Reader',
-                      initialTool: 'hand',
-                    });
-                  }}
-                  className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline py-1"
-                >
-                  Read in Notes instead
-                </button>
-              ) : (
-                <span />
-              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await sharePdfFile(downloadSheet.filename, downloadSheet.bytes);
+                  showToast(res === 'shared' ? 'Shared PDF.' : `Saved ${downloadSheet.filename}`);
+                }}
+                className="text-xs text-sky-600 dark:text-sky-400 hover:underline py-1"
+              >
+                Share via device menu
+              </button>
               <button
                 type="button"
                 onClick={closeDownloadLinkSheet}
@@ -2294,11 +2421,19 @@ export default function App() {
         </div>
       )}
 
+      {/* Instant dark shell while resolving PDF bytes and viewer chunk in parallel */}
+      {openingFile && !activeViewer && (
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black text-white px-6 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-zinc-200 max-w-xs truncate">{openingFile.name}</p>
+        </div>
+      )}
+
       {/* Active PDF Reader & Annotation Studio */}
       {activeViewer && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-100 dark:bg-black">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-black">
               <div className="w-8 h-8 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
             </div>
           }
@@ -2307,7 +2442,7 @@ export default function App() {
           key={`${activeViewer.file.id}-${activeViewer.previewOnly ? 'preview' : 'edit'}-${activeViewer.viewerLabel || 'notes'}`}
           file={activeViewer.file}
           pdfBuffer={activeViewer.buffer}
-          annotations={annotations.filter((a) => a.fileId === activeViewer.file.id)}
+          annotations={activeViewerAnnotations}
           previewOnly={activeViewer.previewOnly}
           viewerLabel={activeViewer.viewerLabel}
           initialTool={activeViewer.initialTool}
@@ -2320,6 +2455,7 @@ export default function App() {
           onExportReady={(filename, bytes) =>
             openDownloadLinkSheet(filename, bytes, 'Annotated PDF ready to save or open')
           }
+          backInterceptorRef={viewerBackInterceptorRef}
         />
         </Suspense>
       )}
