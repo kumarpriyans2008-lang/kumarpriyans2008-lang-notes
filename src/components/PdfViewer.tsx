@@ -46,28 +46,6 @@ const StudyBuddy = lazy(() => import('./StudyBuddy').then((m) => ({ default: m.S
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
-// Shared warm PDF.js worker reused across PDF opens (avoids 300-800ms cold worker boot each time).
-let sharedPdfWorker: pdfjsLib.PDFWorker | null = null;
-function getSharedPdfWorker(): pdfjsLib.PDFWorker {
-  if (!sharedPdfWorker || sharedPdfWorker.destroyed) {
-    sharedPdfWorker = pdfjsLib.PDFWorker.create({
-      name: 'notes-pdf-worker',
-      verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
-    });
-  }
-  return sharedPdfWorker;
-}
-function resetSharedPdfWorker() {
-  if (sharedPdfWorker) {
-    try {
-      sharedPdfWorker.destroy();
-    } catch {
-      // ignore
-    }
-    sharedPdfWorker = null;
-  }
-}
-
 interface PdfViewerProps {
   file: NoteFileItem;
   pdfBuffer: ArrayBuffer;
@@ -1415,35 +1393,32 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     };
   }, [scrollRoot, isHorizontal]);
 
-  // Load document via the shared warm PDF.js worker with automatic one-shot worker recovery on crash.
+  // Load document with bundled decoders; let PDF.js manage the worker lifecycle cleanly per document
+  // so closing/reopening PDFs never hits Terminate races or unhandled worker-destroyed rejections.
   useEffect(() => {
     let cancelled = false;
-    let activeTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     setLoadError(null);
     setPdfDoc(null);
     setBuddyReady(false);
     anchorPageRef.current = null;
     visiblePagesRef.current.clear();
 
-    const startLoad = async (allowWorkerReset: boolean): Promise<void> => {
-      const worker = getSharedPdfWorker();
-      const loadingTask = pdfjsLib.getDocument({
-        data: new Uint8Array(pdfBuffer.slice(0)),
-        worker,
-        wasmUrl: '/pdfjs/wasm/',
-        cMapUrl: '/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: '/pdfjs/standard_fonts/',
-        iccUrl: '/pdfjs/iccs/',
-        useWasm: true,
-        useSystemFonts: true,
-        enableXfa: false,
-        enableHWA: false,
-        fontExtraProperties: false,
-        verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
-      });
-      activeTask = loadingTask;
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(pdfBuffer.slice(0)),
+      wasmUrl: '/pdfjs/wasm/',
+      cMapUrl: '/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: '/pdfjs/standard_fonts/',
+      iccUrl: '/pdfjs/iccs/',
+      useWasm: true,
+      useSystemFonts: true,
+      enableXfa: false,
+      enableHWA: false,
+      fontExtraProperties: false,
+      verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
+    });
 
+    (async () => {
       try {
         const doc = await loadingTask.promise;
         if (cancelled) {
@@ -1461,22 +1436,15 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         setNumPages(doc.numPages);
         setPdfDoc(doc);
       } catch (err) {
-        if (cancelled) return;
-        void loadingTask.destroy();
-        if (allowWorkerReset) {
-          resetSharedPdfWorker();
-          await startLoad(false);
-          return;
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : 'Unable to parse PDF file.');
         }
-        setLoadError(err instanceof Error ? err.message : 'Unable to parse PDF file.');
       }
-    };
-
-    void startLoad(true);
+    })();
 
     return () => {
       cancelled = true;
-      if (activeTask) void activeTask.destroy();
+      void loadingTask.destroy();
     };
   }, [pdfBuffer, docRetryToken]);
 
@@ -2130,10 +2098,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
             <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  resetSharedPdfWorker();
-                  setDocRetryToken((n) => n + 1);
-                }}
+                onClick={() => setDocRetryToken((n) => n + 1)}
                 className="px-4 py-2 rounded-xl bg-sky-500 text-white text-xs font-medium hover:bg-sky-600"
               >
                 Retry

@@ -950,6 +950,10 @@ async function start() {
     clientWs.on('error', cleanup);
   });
 
+  // Exceed Cloud Run / reverse-proxy idle timeout so Node doesn't close keep-alive sockets mid-request
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT} (Live WS at /live)`);
   });

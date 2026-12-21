@@ -191,7 +191,7 @@ export default function App() {
     if (loadingLocal) return;
     const warm = () => {
       void loadPdfViewer();
-      fetch('/pdf.worker.min.mjs', { priority: 'low' } as RequestInit).catch(() => {});
+      fetch('/pdf.worker.min.mjs').catch(() => {});
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
