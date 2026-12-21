@@ -749,8 +749,8 @@ const PdfPageViewInner: React.FC<PageViewProps> = ({
       data-page={pageNumber}
       onMouseUp={handleTextMouseUp}
       onTouchEnd={handleTextMouseUp}
-      className={`relative mx-auto shadow-xl rounded-sm overflow-hidden select-none transition-colors duration-150 ${
-        isHoriz ? 'my-2 sm:my-3' : 'my-3 sm:my-4'
+      className={`relative mx-auto shadow-xl overflow-hidden select-none transition-colors duration-150 ${
+        isHoriz ? 'my-1 rounded-none' : 'my-3 sm:my-4 rounded-sm'
       } ${
         rendered
           ? nightPaper
@@ -884,9 +884,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const wakeRail = useCallback(() => {
     setRailVisible(true);
     window.clearTimeout(railTimerRef.current);
+    const delay = layoutModeRef.current === 'horizontal' ? 1100 : 2500;
     railTimerRef.current = window.setTimeout(() => {
       setRailVisible(false);
-    }, 3500);
+    }, delay);
   }, []);
   useEffect(() => {
     wakeRail();
@@ -965,14 +966,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     if (!el) return;
     const updateSize = () => {
       const horiz = layoutModeRef.current === 'horizontal';
-      const horizontalPadding = horiz
-        ? Math.max(132, Math.round(el.clientWidth * 0.16))
-        : window.innerWidth < 640
-          ? 20
-          : 48;
-      const cap = horiz ? 1600 : 1040;
+      const horizontalPadding = horiz ? 0 : window.innerWidth < 640 ? 20 : 48;
+      const cap = horiz ? 2400 : 1040;
       const w = Math.min(cap, Math.max(240, el.clientWidth - horizontalPadding));
-      const h = Math.max(240, el.clientHeight - 40);
+      const h = Math.max(240, el.clientHeight - (horiz ? 0 : 40));
       setAvailWidth((prev) => (Math.abs(prev - w) < 4 ? prev : w));
       setAvailHeight((prev) => (Math.abs(prev - h) < 4 ? prev : h));
     };
@@ -1599,13 +1596,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         </div>
       </header>
 
-      {/* Full-width Scrollable PDF Pages Viewport (symmetrical dark margins in horizontal mode) */}
+      {/* Full-width Edge-to-Edge Scrollable PDF Pages Viewport (covers front camera panel too) */}
       <main
         ref={setViewportEl}
         onScroll={handleScroll}
         onClick={handleMainClick}
         className={`relative flex-1 overflow-auto overscroll-contain [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch] ${
-          isHorizontal ? 'px-16 py-2 pb-6' : 'px-2 sm:px-6 py-3 pb-28'
+          isHorizontal ? 'px-0 py-0' : 'px-2 sm:px-6 py-3 pb-28'
         }`}
       >
         {loadError ? (
@@ -1656,36 +1653,48 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         )}
       </main>
 
-      {/* Standalone top-right Exit / Horizontal button (only when needed; never attached to counter or AI) */}
-      {pdfDoc && ((isHorizontal && !showChrome) || (!isHorizontal && numPages <= 1)) && (
+      {/* Small, fixed-corner Exit button in horizontal mode — never moves around, fades out quickly */}
+      {pdfDoc && isHorizontal && !showChrome && (
         <button
           type="button"
           onPointerEnter={wakeRail}
           onClick={toggleLayoutMode}
-          aria-label={isHorizontal ? 'Exit horizontal fullscreen' : 'Open horizontal fullscreen'}
-          title={isHorizontal ? 'Exit horizontal' : 'Horizontal mode'}
-          className={`fixed right-2.5 z-30 w-10 h-10 rounded-full bg-[#121621]/92 border-2 border-white/35 text-white shadow-xl backdrop-blur-md flex items-center justify-center active:scale-95 transition-opacity duration-500 hover:opacity-100 focus-visible:opacity-100 ${
-            showChrome ? 'top-[68px]' : 'top-2.5'
-          } ${railVisible || isScrubbing ? 'opacity-100' : 'opacity-0'}`}
+          aria-label="Exit horizontal fullscreen"
+          title="Exit horizontal"
+          className={`fixed top-2 right-2 z-30 w-7 h-7 rounded-full bg-[#121621]/82 border border-white/25 text-white shadow-lg backdrop-blur-md flex items-center justify-center active:scale-95 transition-opacity duration-300 hover:opacity-100 focus-visible:opacity-100 ${
+            railVisible || isScrubbing ? 'opacity-100' : 'opacity-0'
+          }`}
         >
-          {isHorizontal ? (
-            <Minimize2 className="w-4 h-4" strokeWidth={2.75} />
-          ) : (
-            <Maximize2 className="w-4 h-4" strokeWidth={2.75} />
-          )}
+          <Minimize2 className="w-3.5 h-3.5" strokeWidth={2.5} />
         </button>
       )}
 
-      {/* Exact Google Drive-style right-edge page counter pill + D-shaped scroll handle (tracks scroll, fades out when idle) */}
+      {/* Standalone small Horizontal button in vertical single-page mode */}
+      {pdfDoc && !isHorizontal && numPages <= 1 && (
+        <button
+          type="button"
+          onPointerEnter={wakeRail}
+          onClick={toggleLayoutMode}
+          aria-label="Open horizontal fullscreen"
+          title="Horizontal mode"
+          className={`fixed top-[68px] right-2 z-30 w-8 h-8 rounded-full bg-[#121621]/88 border border-white/30 text-white shadow-lg backdrop-blur-md flex items-center justify-center active:scale-95 transition-opacity duration-300 hover:opacity-100 focus-visible:opacity-100 ${
+            railVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <Maximize2 className="w-3.5 h-3.5" strokeWidth={2.5} />
+        </button>
+      )}
+
+      {/* Google Drive-style right-edge page counter pill + D-shaped scroll handle (tracks scroll, disappears quickly in horizontal mode) */}
       {pdfDoc && numPages > 1 && (
         <div
           onPointerEnter={wakeRail}
           onPointerDown={wakeRail}
           style={{
-            top: `${Math.min(window.innerHeight - 96, Math.max(96, 96 + scrollFrac * (window.innerHeight - 192)))}px`,
+            top: `${Math.min(window.innerHeight - 84, Math.max(84, 84 + scrollFrac * (window.innerHeight - 168)))}px`,
             transform: 'translateY(-50%)',
           }}
-          className={`fixed right-0 z-30 flex items-center gap-2.5 select-none transition-opacity duration-500 hover:opacity-100 focus-within:opacity-100 ${
+          className={`fixed right-0 z-30 flex items-center gap-2 select-none transition-opacity duration-300 hover:opacity-100 focus-within:opacity-100 ${
             railVisible || isScrubbing || pageInput !== null ? 'opacity-100' : 'opacity-0'
           }`}
         >
@@ -1696,7 +1705,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                 wakeRail();
                 setPageInput(String(currentPage));
               }}
-              className="px-4 py-1.5 rounded-full text-[15px] font-medium tabular-nums bg-[#2f3136]/92 text-white shadow-[0_4px_16px_rgba(0,0,0,0.45)] backdrop-blur-sm active:scale-95 transition-transform whitespace-nowrap"
+              className="px-3.5 py-1 rounded-full text-[14px] font-medium tabular-nums bg-[#2f3136]/92 text-white shadow-[0_4px_16px_rgba(0,0,0,0.45)] backdrop-blur-sm active:scale-95 transition-transform whitespace-nowrap"
               aria-label="Jump to page"
             >
               {currentPage}/{numPages}
@@ -1744,7 +1753,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
             }}
             onPointerCancel={() => setIsScrubbing(false)}
             aria-label="Drag to scroll pages"
-            className="w-11 h-14 rounded-l-full bg-[#2f3136]/92 text-white flex items-center justify-center shadow-[0_4px_18px_rgba(0,0,0,0.5)] backdrop-blur-sm touch-none active:bg-[#3f4249] transition-colors"
+            className="w-10 h-12 rounded-l-full bg-[#2f3136]/92 text-white flex items-center justify-center shadow-[0_4px_18px_rgba(0,0,0,0.5)] backdrop-blur-sm touch-none active:bg-[#3f4249] transition-colors"
           >
             <ChevronsUpDown className="w-5 h-5" strokeWidth={2.25} />
           </button>
