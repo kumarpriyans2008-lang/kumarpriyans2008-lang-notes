@@ -10,10 +10,10 @@ import {
   Headphones,
   Mic,
   MicOff,
-  MoreVertical,
   PhoneOff,
   Radio,
   Send,
+  SlidersHorizontal,
   Square,
   Trash2,
   Volume2,
@@ -324,7 +324,7 @@ const EclipseOrb: React.FC<{
 export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext, hasDock }) => {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [faded, setFaded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [orbPos, setOrbPos] = useState<{ x: number; y: number } | null>(loadSavedOrbPos);
@@ -573,7 +573,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
         text: m.text,
       }));
       setOpen(true);
-      setMenuOpen(false);
+      setOptionsOpen(false);
       setMessages((prev) => [...prev, userMsg, { id: botId, role: 'assistant', text: '', mode: activeMode }]);
       setInput('');
       setInterim('');
@@ -602,16 +602,16 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
       let firstQueued = false;
       let queuedEnd = 0;
 
-      // Safety fallback: if Gemini voice takes >5.5s to start, begin writing so UI never feels stuck
+      // Safety fallback: if Gemini voice takes >3.2s to start, begin writing so UI feels instant
       if (settingsRef.current.voiceReply) {
         audioFallbackTimerRef.current = window.setTimeout(() => {
           if (controller.signal.aborted) return;
           if (!revealedTargetRef.current && latestFullRef.current) {
-            charsPerTickRef.current = Math.max(1, Math.round(2 * settingsRef.current.voicePace));
+            charsPerTickRef.current = Math.max(1, Math.round(2.5 * settingsRef.current.voicePace));
             revealedTargetRef.current = latestFullRef.current;
             pumpTypewriter();
           }
-        }, 5500);
+        }, 3200);
       }
 
       const updateBotInstant = (full: string) => {
@@ -822,7 +822,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
     abortRef.current?.abort();
     window.clearTimeout(audioFallbackTimerRef.current);
     setVoiceError(null);
-    setMenuOpen(false);
+    setOptionsOpen(false);
     setOpen(true);
 
     if (!liveClientRef.current) {
@@ -927,7 +927,7 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
   const closePanel = useCallback(() => {
     stopEverything();
     setHandsFree(false);
-    setMenuOpen(false);
+    setOptionsOpen(false);
     setExpanded(false);
     setOpen(false);
   }, [stopEverything]);
@@ -1027,94 +1027,36 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
             faded ? 'opacity-[0.16]' : 'opacity-100'
           } ${expanded ? 'max-h-[68dvh] h-[520px]' : 'max-h-[46dvh]'}`}
         >
-          {/* Minimal Clean Top Bar */}
-          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
-            {/* Fast / Strong / Live segmented toggle */}
-            <div className="inline-flex items-center p-0.5 rounded-full bg-white/[0.06] border border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setMode('fast')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                  mode === 'fast' && liveState === 'off'
-                    ? 'bg-sky-500/25 text-sky-300'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Zap className="w-3 h-3" />
-                Fast
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('strong')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                  mode === 'strong' && liveState === 'off'
-                    ? 'bg-violet-500/25 text-violet-300'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Brain className="w-3 h-3" />
-                Strong
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (liveState !== 'off') stopLive();
-                  else startLive();
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+          {/* Minimal Top Bar — single Options toggle + Expand + Close */}
+          <div className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 border-b border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setOptionsOpen((v) => !v)}
+              aria-expanded={optionsOpen}
+              aria-label="Toggle AI options"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors ${
+                optionsOpen
+                  ? 'bg-sky-500/20 border-sky-400/35 text-sky-200'
+                  : 'bg-white/[0.06] border-white/[0.08] text-zinc-200 hover:bg-white/[0.1]'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                   liveState !== 'off'
-                    ? 'bg-emerald-500/25 text-emerald-300'
-                    : 'text-zinc-400 hover:text-emerald-300'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : mode === 'strong'
+                      ? 'bg-violet-400'
+                      : 'bg-sky-400'
                 }`}
-              >
-                <Radio className={`w-3 h-3 ${liveState === 'live' ? 'animate-pulse' : ''}`} />
-                Live
-              </button>
-            </div>
+              />
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>Options</span>
+              <ChevronDown
+                className={`w-3 h-3 transition-transform duration-150 ${optionsOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
 
-            <div className="relative flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setUsePage((v) => !v)}
-                title={usePage ? 'Reading current PDF page' : 'Page vision off'}
-                aria-label="Toggle page context"
-                className={`p-1.5 rounded-full transition-colors ${
-                  usePage ? 'text-sky-400 bg-sky-500/12' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                {usePage ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setVoiceReply((v) => {
-                    if (v) {
-                      cancelSpeech();
-                      setHandsFree(false);
-                    }
-                    return !v;
-                  });
-                }}
-                title={voiceReply ? 'Gemini Eclipse voice on' : 'Voice reply off'}
-                aria-label="Toggle voice reply"
-                className={`p-1.5 rounded-full transition-colors ${
-                  voiceReply ? 'text-sky-400 bg-sky-500/12' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                {voiceReply ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={cyclePace}
-                title="Change AI voice speed (0.75× – 2×)"
-                aria-label="Change voice speed"
-                className="px-2 py-1 rounded-full text-[11px] font-semibold tabular-nums text-sky-300 bg-sky-500/12 border border-sky-400/20 hover:bg-sky-500/20 transition-colors"
-              >
-                {voicePace}×
-              </button>
-
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
@@ -1127,15 +1069,6 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
 
               <button
                 type="button"
-                onClick={() => setMenuOpen((v) => !v)}
-                aria-label="More options"
-                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
-              >
-                <MoreVertical className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
                 onClick={closePanel}
                 aria-label="Close AI"
                 title="Close"
@@ -1143,96 +1076,189 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
               >
                 <X className="w-4 h-4" />
               </button>
-
-              {/* Clean Overflow Menu */}
-              {menuOpen && (
-                <div className="absolute right-0 top-9 z-20 w-52 rounded-2xl bg-[#16161d] border border-white/10 shadow-2xl p-1.5 space-y-1">
-                  <div className="px-2.5 pt-1.5 pb-1">
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1.5">
-                      <span>AI voice speed</span>
-                      <span className="font-semibold text-sky-400 tabular-nums">{voicePace}×</span>
-                    </div>
-                    <div className="grid grid-cols-5 gap-1">
-                      {PACE_OPTIONS.map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => setVoicePace(p)}
-                          className={`py-1 rounded-lg text-[10.5px] font-medium tabular-nums transition-colors ${
-                            voicePace === p
-                              ? 'bg-sky-500/25 text-sky-200 border border-sky-400/30'
-                              : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          {p}×
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="h-px bg-white/[0.07] mx-1.5" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !handsFree;
-                      setHandsFree(next);
-                      setMenuOpen(false);
-                      if (next) {
-                        setVoiceReply(true);
-                        if (!busy) startListening();
-                      } else {
-                        stopEverything();
-                      }
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06]"
-                  >
-                    <Headphones className={`w-3.5 h-3.5 ${handsFree ? 'text-emerald-400' : 'text-zinc-400'}`} />
-                    {handsFree ? 'Hands-free: On' : 'Hands-free: Off'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLang((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'));
-                      setMenuOpen(false);
-                    }}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06]"
-                  >
-                    <span>Mic language</span>
-                    <span className="font-semibold text-sky-400">{lang === 'en-IN' ? 'EN' : 'HI'}</span>
-                  </button>
-                  {orbPos && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOrbPos(null);
-                        try {
-                          localStorage.removeItem(ORB_POS_STORAGE_KEY);
-                        } catch {
-                          // ignore
-                        }
-                        setMenuOpen(false);
-                      }}
-                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06]"
-                    >
-                      <span>Reset AI position</span>
-                      <span className="text-[10px] text-zinc-400">Corner</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopEverything();
-                      setMessages([{ id: uid(), role: 'assistant', text: GREETING, local: true }]);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Clear chat
-                  </button>
-                </div>
-              )}
             </div>
           </div>
+
+          {/* Single Compact Collapsible Options Strip */}
+          {optionsOpen && (
+            <div className="px-3 py-2.5 bg-[#12121a]/95 border-b border-white/[0.08] space-y-2">
+              {/* Row 1: Mode + Speed */}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="inline-flex items-center p-0.5 rounded-full bg-white/[0.06] border border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setMode('fast')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                      mode === 'fast' && liveState === 'off'
+                        ? 'bg-sky-500/25 text-sky-300'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Zap className="w-3 h-3" />
+                    Fast
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('strong')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                      mode === 'strong' && liveState === 'off'
+                        ? 'bg-violet-500/25 text-violet-300'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Brain className="w-3 h-3" />
+                    Strong
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (liveState !== 'off') stopLive();
+                      else startLive();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                      liveState !== 'off'
+                        ? 'bg-emerald-500/25 text-emerald-300'
+                        : 'text-zinc-400 hover:text-emerald-300'
+                    }`}
+                  >
+                    <Radio className={`w-3 h-3 ${liveState === 'live' ? 'animate-pulse' : ''}`} />
+                    Live
+                  </button>
+                </div>
+
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.05] border border-white/[0.06]">
+                  {PACE_OPTIONS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setVoicePace(p)}
+                      className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-medium tabular-nums transition-colors ${
+                        voicePace === p
+                          ? 'bg-sky-500/25 text-sky-200'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {p}×
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Row 2: Quick Actions */}
+              <div className="flex gap-1.5 overflow-x-auto [scrollbar-width:none]">
+                {QUICK_ACTIONS.map((q) => (
+                  <button
+                    key={q.label}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => send(q.prompt, q.preferredMode ?? mode)}
+                    className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/[0.06] border border-white/[0.06] text-zinc-200 hover:bg-sky-500/20 hover:border-sky-400/30 hover:text-sky-200 disabled:opacity-35 transition-colors whitespace-nowrap"
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Row 3: Compact Toggles & Utilities */}
+              <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+                <button
+                  type="button"
+                  onClick={() => setUsePage((v) => !v)}
+                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+                    usePage
+                      ? 'bg-sky-500/15 border-sky-400/30 text-sky-300'
+                      : 'bg-white/[0.04] border-white/[0.06] text-zinc-400'
+                  }`}
+                >
+                  {usePage ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  Page
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceReply((v) => {
+                      if (v) {
+                        cancelSpeech();
+                        setHandsFree(false);
+                      }
+                      return !v;
+                    });
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+                    voiceReply
+                      ? 'bg-sky-500/15 border-sky-400/30 text-sky-300'
+                      : 'bg-white/[0.04] border-white/[0.06] text-zinc-400'
+                  }`}
+                >
+                  {voiceReply ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  Voice
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !handsFree;
+                    setHandsFree(next);
+                    setOptionsOpen(false);
+                    if (next) {
+                      setVoiceReply(true);
+                      if (!busy) startListening();
+                    } else {
+                      stopEverything();
+                    }
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+                    handsFree
+                      ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                      : 'bg-white/[0.04] border-white/[0.06] text-zinc-400'
+                  }`}
+                >
+                  <Headphones className="w-3 h-3" />
+                  Auto
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setLang((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'))}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-white/[0.04] border border-white/[0.06] text-zinc-300 hover:bg-white/[0.08]"
+                >
+                  Mic: <span className="font-semibold text-sky-400">{lang === 'en-IN' ? 'EN' : 'HI'}</span>
+                </button>
+
+                {orbPos && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrbPos(null);
+                      try {
+                        localStorage.removeItem(ORB_POS_STORAGE_KEY);
+                      } catch {
+                        // ignore
+                      }
+                      setOptionsOpen(false);
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-full text-[11px] bg-white/[0.04] border border-white/[0.06] text-zinc-300 hover:bg-white/[0.08]"
+                  >
+                    Reset pos
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopEverything();
+                    setMessages([{ id: uid(), role: 'assistant', text: GREETING, local: true }]);
+                    setOptionsOpen(false);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-rose-500/10 border border-rose-400/20 text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Caption View (Compact, like screenshot) OR Full Chat View */}
           {!expanded ? (
@@ -1424,23 +1450,9 @@ export const StudyBuddy: React.FC<StudyBuddyProps> = ({ fileName, getPageContext
             </div>
           )}
 
-          {/* Crisp Quick Action Row */}
           {voiceError && (
             <p className="px-4 pb-1 text-[11px] text-amber-400">{voiceError}</p>
           )}
-          <div className="flex gap-1.5 overflow-x-auto px-4 py-1.5 [scrollbar-width:none]">
-            {QUICK_ACTIONS.map((q) => (
-              <button
-                key={q.label}
-                type="button"
-                disabled={busy}
-                onClick={() => send(q.prompt, q.preferredMode ?? mode)}
-                className="shrink-0 px-3 py-1 rounded-full text-[11.5px] font-medium bg-white/[0.06] border border-white/[0.06] text-zinc-300 hover:bg-sky-500/20 hover:border-sky-400/30 hover:text-sky-200 disabled:opacity-35 transition-colors whitespace-nowrap"
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
 
           {/* Clean Input Row */}
           <form

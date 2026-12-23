@@ -13,8 +13,8 @@
 
 const INPUT_SAMPLE_RATE = 16000;
 const DEFAULT_OUTPUT_SAMPLE_RATE = 24000;
-const INITIAL_JITTER_SEC = 0.14; // 140ms cushion at start of each AI utterance
-const UNDERRUN_CUSHION_SEC = 0.10; // 100ms recovery cushion if network stalls mid-turn
+const INITIAL_JITTER_SEC = 0.10; // 100ms cushion for fast start without stuttering
+const UNDERRUN_CUSHION_SEC = 0.08; // 80ms recovery cushion if network stalls mid-turn
 const FADE_IN_SAMPLES = 96; // 4ms @ 24kHz — applied ONLY when recovering from silence/gap
 const FADE_OUT_MS = 22; // smooth gain ramp down on barge-in interruption
 
@@ -367,6 +367,8 @@ export class GeminiLiveClient {
   private callbacks: LiveClientCallbacks = {};
   private idleTimer = 0;
   private stopFadeTimer = 0;
+  private micGain = 1;
+  private noiseFloor = 0.004;
 
   setCallbacks(cb: LiveClientCallbacks) {
     this.callbacks = cb;
@@ -506,7 +508,7 @@ export class GeminiLiveClient {
   private playSamples(samples: Float32Array, sampleRate: number) {
     const ctx = this.outputCtx;
     if (!ctx || !this.active || samples.length === 0) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       ctx.resume().catch(() => {});
     }
 
@@ -666,8 +668,8 @@ export class GeminiLiveClient {
         this.inputCtx.resume().catch(() => {});
       }
       const source = this.inputCtx.createMediaStreamSource(this.micStream);
-      // 4096 frames (~85ms @ 48kHz) stays ultra-responsive while preventing UI-thread dropouts
-      const processor = this.inputCtx.createScriptProcessor(4096, 1, 1);
+      // 2048 frames (~42ms @ 48kHz) cuts live response latency while keeping Android WebView smooth
+      const processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
       const silentSink = this.inputCtx.createGain();
       silentSink.gain.value = 0;
 
@@ -687,16 +689,43 @@ export class GeminiLiveClient {
         // Backpressure guard so upstream mic never clogs downlink AI voice
         if (ws.bufferedAmount > 64 * 1024) return;
 
-        const inputData = ev.inputBuffer.getChannelData(0);
+        const rawInput = ev.inputBuffer.getChannelData(0);
         let sumSq = 0;
-        for (let i = 0; i < inputData.length; i += 8) {
-          sumSq += inputData[i] * inputData[i];
+        for (let i = 0; i < rawInput.length; i += 4) {
+          sumSq += rawInput[i] * rawInput[i];
         }
-        const rms = Math.min(1, Math.sqrt(sumSq / (inputData.length / 8)) * 6);
-        this.callbacks.onLevelChange?.(rms);
+        const rawRms = Math.sqrt(sumSq / Math.max(1, rawInput.length / 4));
+
+        // Track gentle background noise floor so we boost soft voices without amplifying silence
+        if (rawRms < this.noiseFloor * 1.6) {
+          this.noiseFloor = this.noiseFloor * 0.96 + rawRms * 0.04;
+        } else {
+          this.noiseFloor = Math.min(0.025, this.noiseFloor * 0.999 + rawRms * 0.001);
+        }
+        const speechThreshold = Math.max(0.0035, this.noiseFloor * 1.8);
+        const isSoftVoice = rawRms > speechThreshold && rawRms < 0.14;
+        const targetGain = isSoftVoice
+          ? Math.min(3.5, Math.max(1.2, 0.11 / Math.max(0.015, rawRms)))
+          : rawRms >= 0.14
+            ? 1.0
+            : 1.4;
+        // Smooth attack/release so speech never pumps or clicks
+        const alpha = targetGain > this.micGain ? 0.25 : 0.08;
+        this.micGain += (targetGain - this.micGain) * alpha;
+
+        const boosted = new Float32Array(rawInput.length);
+        const gain = this.micGain;
+        for (let i = 0; i < rawInput.length; i++) {
+          const s = rawInput[i] * gain;
+          // Soft limiter (tanh only near peaks) keeps voice crisp with zero digital clipping
+          boosted[i] = Math.abs(s) > 0.72 ? Math.tanh(s) : s;
+        }
+
+        const uiLevel = Math.min(1, rawRms * gain * 5.2);
+        this.callbacks.onLevelChange?.(uiLevel);
 
         const pcmBytes = this.resampler.process(
-          inputData,
+          boosted,
           ev.inputBuffer.sampleRate,
           INPUT_SAMPLE_RATE
         );
@@ -775,6 +804,9 @@ export class GeminiLiveClient {
         }
       }, 20_000);
 
+      if (this.outputCtx && this.outputCtx.state !== 'running') {
+        this.outputCtx.resume().catch(() => {});
+      }
       // Stream smooth 16 kHz PCM mic chunks through a SILENT sink (zero Android loopback/fracture)
       this.attachMicProcessor(ws);
     };
@@ -850,6 +882,8 @@ export class GeminiLiveClient {
       : 1;
     this.muted = false;
     this.pendingByte = null;
+    this.micGain = 1.4;
+    this.noiseFloor = 0.004;
     this.resampler.reset();
     this.stretcher.reset();
     this.callbacks.onStateChange?.('connecting');

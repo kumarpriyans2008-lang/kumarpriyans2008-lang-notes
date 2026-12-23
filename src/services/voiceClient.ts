@@ -8,7 +8,7 @@
  */
 
 const DEFAULT_SAMPLE_RATE = 24000;
-const INITIAL_CUSHION_SEC = 0.08;
+const INITIAL_CUSHION_SEC = 0.05;
 const FADE_IN_SAMPLES = 96; // 4ms @ 24kHz
 const FADE_OUT_MS = 20;
 
@@ -18,12 +18,18 @@ export interface VoiceQueueCallbacks {
   onError?: (err: Error) => void;
 }
 
+interface FetchedAudio {
+  pcm: Uint8Array;
+  sampleRate: number;
+}
+
 interface PendingClip {
   id: number;
   text: string;
   gen: number;
   abort: AbortController;
   onReady?: (durationSec: number) => void;
+  prefetch?: Promise<FetchedAudio>;
 }
 
 /** Wraps headerless 16-bit LE mono PCM in a standard 44-byte RIFF/WAVE Blob for pitch-preserved playback. */
@@ -154,8 +160,59 @@ export class GeminiVoicePlayer {
       abort: new AbortController(),
       onReady,
     };
+    // Prefetch audio immediately in parallel so Clip #2 plays with zero gap after Clip #1
+    clip.prefetch = this.fetchClipAudio(clip);
+    clip.prefetch.catch(() => {});
     this.queue.push(clip);
     void this.pump();
+  }
+
+  private async fetchClipAudio(clip: PendingClip): Promise<FetchedAudio> {
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (clip.abort.signal.aborted || clip.gen !== this.gen) {
+        throw new Error('aborted');
+      }
+      const timeoutId = window.setTimeout(() => clip.abort.abort(), 20_000);
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: clip.abort.signal,
+          body: JSON.stringify({ text: clip.text, pace: this.pace }),
+        });
+        if (!res.ok) {
+          let msg = `TTS error (${res.status})`;
+          try {
+            const data = await res.json();
+            if (data?.error) msg = data.error;
+          } catch {
+            // ignore
+          }
+          // Retry once on transient 5xx errors
+          if (attempt === 0 && res.status >= 500) {
+            lastErr = new Error(msg);
+            continue;
+          }
+          throw new Error(msg);
+        }
+        const headerRate = Number(res.headers.get('x-tts-sample-rate'));
+        const sampleRate =
+          Number.isFinite(headerRate) && headerRate >= 8000 && headerRate <= 48000
+            ? headerRate
+            : DEFAULT_SAMPLE_RATE;
+        const pcm = new Uint8Array(await res.arrayBuffer());
+        return { pcm, sampleRate };
+      } catch (err) {
+        lastErr = err;
+        if (clip.abort.signal.aborted || clip.gen !== this.gen || attempt === 1) {
+          throw err;
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('TTS failed');
   }
 
   private cleanupHtmlAudio() {
@@ -347,13 +404,22 @@ export class GeminiVoicePlayer {
     });
   }
 
-  private scheduleWebAudioFallback(pcmBytes: Uint8Array, sampleRate: number, clipGen: number): number {
+  private async scheduleWebAudioFallback(
+    pcmBytes: Uint8Array,
+    sampleRate: number,
+    clipGen: number
+  ): Promise<number> {
     if (clipGen !== this.gen) return 0;
     if (!this.ctx) this.unlock();
     const ctx = this.ctx;
     if (!ctx) return 0;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+    if (ctx.state !== 'running') {
+      try {
+        await ctx.resume();
+      } catch {
+        // ignore
+      }
+      if (clipGen !== this.gen) return 0;
     }
 
     const usableLen = pcmBytes.byteLength - (pcmBytes.byteLength % 2);
@@ -428,39 +494,14 @@ export class GeminiVoicePlayer {
       this.callbacks.onTextStart?.(clip.text);
     };
 
-    const timeoutId = window.setTimeout(() => clip.abort.abort(), 25_000);
     try {
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: clip.abort.signal,
-        body: JSON.stringify({ text: clip.text, pace: this.pace }),
-      });
-
-      if (!res.ok) {
-        let msg = `TTS error (${res.status})`;
+      const { pcm, sampleRate } = await (clip.prefetch ?? this.fetchClipAudio(clip));
+      if (clip.gen === this.gen && pcm.byteLength >= 2) {
         try {
-          const data = await res.json();
-          if (data?.error) msg = data.error;
-        } catch {
-          // ignore
-        }
-        throw new Error(msg);
-      }
-
-      const headerRate = Number(res.headers.get('x-tts-sample-rate'));
-      const sampleRate =
-        Number.isFinite(headerRate) && headerRate >= 8000 && headerRate <= 48000
-          ? headerRate
-          : DEFAULT_SAMPLE_RATE;
-
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (clip.gen === this.gen && buf.byteLength >= 2) {
-        try {
-          const durSec = await this.playWithHtmlAudio(buf, sampleRate, clip.gen);
+          const durSec = await this.playWithHtmlAudio(pcm, sampleRate, clip.gen);
           fireStartOnce(durSec);
         } catch {
-          const durSec = this.scheduleWebAudioFallback(buf, sampleRate, clip.gen);
+          const durSec = await this.scheduleWebAudioFallback(pcm, sampleRate, clip.gen);
           fireStartOnce(durSec);
         }
       }
@@ -471,7 +512,6 @@ export class GeminiVoicePlayer {
         this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
       }
     } finally {
-      window.clearTimeout(timeoutId);
       if (!triggeredStart && clip.gen === this.gen) {
         clip.onReady?.(0);
       }

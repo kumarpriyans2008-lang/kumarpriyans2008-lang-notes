@@ -517,7 +517,7 @@ const PdfPageViewInner: React.FC<PageViewProps> = ({
         const last = entries[entries.length - 1];
         if (last?.isIntersecting) setActive(true);
       },
-      { root: scrollRoot, rootMargin: '1000px 0px' }
+      { root: scrollRoot, rootMargin: '1200px 0px' }
     );
     const farObserver = new IntersectionObserver(
       (entries) => {
@@ -1252,7 +1252,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [pageInput, setPageInput] = useState<string | null>(null);
   const [availWidth, setAvailWidth] = useState(() =>
     typeof window !== 'undefined'
-      ? Math.max(280, window.innerWidth - (window.innerWidth < 640 ? 12 : 32))
+      ? Math.max(280, window.innerWidth - (window.innerWidth < 640 ? 0 : 16))
       : 720
   );
   const [layoutMode, setLayoutMode] = useState<PdfLayoutMode>(loadPdfLayout);
@@ -1260,6 +1260,10 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [headerVisible, setHeaderVisible] = useState(() => loadPdfLayout() !== 'horizontal');
   const [dockVisible, setDockVisible] = useState(() => loadPdfLayout() !== 'horizontal');
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [pageHudVisible, setPageHudVisible] = useState(false);
+  const [exitChipVisible, setExitChipVisible] = useState(() => loadPdfLayout() === 'horizontal');
+  const pageHudTimerRef = useRef(0);
+  const exitChipTimerRef = useRef(0);
   const layoutModeRef = useRef<PdfLayoutMode>(layoutMode);
   layoutModeRef.current = layoutMode;
   const [tool, setTool] = useState<ToolMode>(previewOnly ? 'hand' : initialTool);
@@ -1276,10 +1280,42 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   initialPageRef.current = initialPage;
   const anchorPageRef = useRef<{ num: number; proxy: pdfjsLib.PDFPageProxy } | null>(null);
 
+  const revealPageHud = useCallback((ms = 1600) => {
+    setPageHudVisible(true);
+    window.clearTimeout(pageHudTimerRef.current);
+    pageHudTimerRef.current = window.setTimeout(() => {
+      setPageHudVisible(false);
+    }, ms);
+  }, []);
+
+  const revealExitChip = useCallback((ms = 2200) => {
+    setExitChipVisible(true);
+    window.clearTimeout(exitChipTimerRef.current);
+    exitChipTimerRef.current = window.setTimeout(() => {
+      setExitChipVisible(false);
+    }, ms);
+  }, []);
+
+  useEffect(() => {
+    if (isHorizontal) revealExitChip(2200);
+    else {
+      window.clearTimeout(exitChipTimerRef.current);
+      setExitChipVisible(false);
+    }
+  }, [isHorizontal, revealExitChip]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(pageHudTimerRef.current);
+      window.clearTimeout(exitChipTimerRef.current);
+    },
+    []
+  );
+
   const renderQueue = useMemo(
     () =>
       new PdfRenderQueue(
-        isMobileViewport() ? 1 : 2,
+        isMobileViewport() ? 1 : 3,
         () => currentPageRef.current,
         () => scrollDirRef.current,
         (p) => visiblePagesRef.current.has(p)
@@ -1293,7 +1329,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     () =>
       new PdfBitmapCache(
         isMobileViewport() ? 22_000_000 : 48_000_000,
-        isMobileViewport() ? 18 : 30
+        isMobileViewport() ? 24 : 36
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [pdfDoc]
@@ -1371,11 +1407,14 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     const updateSize = () => {
       const horiz = layoutModeRef.current === 'horizontal';
       const cs = getComputedStyle(el);
-      const padX = horiz ? 0 : (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const padX =
+        horiz || window.innerWidth < 640
+          ? 0
+          : (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
       const baseW = horiz
         ? Math.max(el.clientWidth, window.innerWidth, window.visualViewport?.width || 0)
-        : el.clientWidth;
-      const cap = horiz ? 3200 : 1040;
+        : Math.max(el.clientWidth, window.innerWidth < 640 ? window.innerWidth : el.clientWidth);
+      const cap = horiz ? 3200 : 1200;
       const w = Math.min(cap, Math.max(280, Math.floor(baseW - padX)));
       setAvailWidth((prev) => (Math.abs(prev - w) < 4 ? prev : w));
     };
@@ -1457,7 +1496,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   // Debounce rasterisation while the user is zooming; layout still follows the zoom instantly
   useEffect(() => {
-    const t = window.setTimeout(() => setRenderZoom(zoomMultiplier), 140);
+    const t = window.setTimeout(() => setRenderZoom(zoomMultiplier), 90);
     return () => window.clearTimeout(t);
   }, [zoomMultiplier]);
 
@@ -1578,6 +1617,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       if (page !== currentPageRef.current) {
         currentPageRef.current = page;
         setCurrentPage(page);
+        revealPageHud(layoutModeRef.current === 'horizontal' ? 1200 : 1600);
         renderQueue.reprioritize();
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = window.setTimeout(() => {
@@ -1589,7 +1629,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         }, 450);
       }
     });
-  }, [findPageIndexAtClientY, lastPageKey, renderQueue, updateScrubberPosition]);
+  }, [findPageIndexAtClientY, lastPageKey, renderQueue, revealPageHud, updateScrubberPosition]);
 
   useEffect(
     () => () => {
@@ -1608,7 +1648,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     const r = (wrap.children[idx] as HTMLElement).getBoundingClientRect();
     const targetTop = Math.max(0, root.scrollTop + (r.top - rr.top) - 8);
     root.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' });
-  }, []);
+    revealPageHud(layoutModeRef.current === 'horizontal' ? 1200 : 1600);
+  }, [revealPageHud]);
 
   const enterLandscapeLock = useCallback(() => {
     try {
@@ -1843,6 +1884,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       tapCountRef.current = 0;
       if (finalCount === 2) {
         setHeaderVisible((v) => !v);
+        revealExitChip(2200);
       }
     }, 320);
   };
@@ -1999,11 +2041,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               : 'Read';
 
   return (
-    <div
-      className={`fixed inset-0 z-40 flex flex-col text-white ${
-        isHorizontal ? 'bg-black' : 'bg-[#0c0d14]'
-      }`}
-    >
+    <div className="fixed inset-0 h-[100dvh] w-screen z-40 flex flex-col bg-black text-white overflow-hidden">
       {/* Top Reader Bar (auto-hides in Horizontal fullscreen mode; tap page to reveal) */}
       <header
         className={`min-h-14 shrink-0 pt-[env(safe-area-inset-top)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-5 flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#0D0D10]/95 backdrop-blur-md transition-all duration-200 z-30 ${
@@ -2083,13 +2121,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         </div>
       </header>
 
-      {/* Scrollable PDF Pages Viewport */}
+      {/* Scrollable PDF Pages Viewport — edge-to-edge full screen */}
       <main
         ref={setViewportEl}
         onScroll={handleScroll}
         onClick={handleMainClick}
-        className={`relative flex-1 overflow-auto overscroll-contain [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch] ${
-          isHorizontal ? 'px-0 py-0 pb-0 bg-black no-scrollbar' : 'px-2 sm:px-6 py-3 pb-28'
+        className={`relative flex-1 overflow-auto overscroll-contain [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch] bg-black ${
+          isHorizontal ? 'px-0 py-0 pb-0 no-scrollbar' : 'px-0 sm:px-4 py-1 pb-24'
         }`}
       >
         {loadError ? (
@@ -2156,90 +2194,151 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         )}
       </main>
 
-      {/* Screenshot-style right-edge page pill (4/44) + draggable up/down scroll handle */}
-      {pdfDoc && numPages > 1 && (
-        <div
-          ref={scrubberRef}
-          className="fixed right-[env(safe-area-inset-right)] z-30 flex items-center gap-2 select-none"
-          style={{
-            top: isHorizontal ? '76px' : '72px',
-            transform: isHorizontal ? 'translateY(-50%)' : 'none',
-          }}
-        >
-          {pageInput === null ? (
+      {/* AI-style right-edge page counter — tucks under screen edge until scrolled, scrubbed, or tapped */}
+      {pdfDoc && numPages > 1 && (() => {
+        const hudOpen = pageHudVisible || pageInput !== null || isScrubbing;
+        return (
+          <div
+            ref={scrubberRef}
+            className={`fixed right-0 z-30 flex items-center select-none transition-transform duration-200 ease-out ${
+              hudOpen ? 'translate-x-0' : 'translate-x-[calc(100%-16px)]'
+            }`}
+            style={{
+              top: isHorizontal ? '76px' : '84px',
+              transform: isHorizontal
+                ? `translateY(-50%) translateX(${hudOpen ? '0px' : 'calc(100% - 16px)'})`
+                : undefined,
+            }}
+          >
+            <div
+              className={`flex items-center gap-1.5 pr-1 transition-opacity duration-200 ${
+                hudOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              {pageInput === null ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.clearTimeout(pageHudTimerRef.current);
+                    setPageHudVisible(true);
+                    setPageInput(String(currentPage));
+                  }}
+                  className="px-2.5 py-1 rounded-full text-[12px] font-medium tabular-nums bg-[#181b22]/92 border border-white/12 text-zinc-100 backdrop-blur-md shadow-lg"
+                  aria-label="Jump to page"
+                >
+                  {currentPage}/{numPages}
+                </button>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const n = parseInt(pageInput, 10);
+                    if (!Number.isNaN(n)) goToPage(n);
+                    setPageInput(null);
+                    revealPageHud(1200);
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#181b22]/95 border border-white/15 backdrop-blur-md shadow-lg"
+                >
+                  <input
+                    autoFocus
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={pageInput}
+                    onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onBlur={() => {
+                      setPageInput(null);
+                      revealPageHud(1000);
+                    }}
+                    className="w-10 bg-transparent text-white text-xs text-center tabular-nums outline-none"
+                    aria-label="Page number"
+                  />
+                  <span className="text-xs text-white/70 tabular-nums">/{numPages}</span>
+                </form>
+              )}
+            </div>
+
+            {/* Tiny peeking right-edge tab (always reachable, acts as drag handle in horizontal mode) */}
             <button
               type="button"
-              onClick={() => setPageInput(String(currentPage))}
-              className="px-3 py-1.5 rounded-full text-[13px] font-medium tabular-nums bg-[#1d212a]/90 border border-white/10 text-zinc-100 backdrop-blur-md shadow-lg"
-              aria-label="Jump to page"
+              onClick={() => {
+                if (hudOpen) {
+                  setPageHudVisible(false);
+                } else {
+                  revealPageHud(2600);
+                }
+              }}
+              onPointerDown={
+                isHorizontal
+                  ? (e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setIsScrubbing(true);
+                      revealPageHud(2600);
+                      handleScrubPointer(e.clientY);
+                    }
+                  : undefined
+              }
+              onPointerMove={
+                isHorizontal
+                  ? (e) => {
+                      if (!isScrubbing) return;
+                      handleScrubPointer(e.clientY);
+                    }
+                  : undefined
+              }
+              onPointerUp={
+                isHorizontal
+                  ? () => {
+                      setIsScrubbing(false);
+                      revealPageHud(900);
+                    }
+                  : undefined
+              }
+              onPointerCancel={
+                isHorizontal
+                  ? () => {
+                      setIsScrubbing(false);
+                      revealPageHud(900);
+                    }
+                  : undefined
+              }
+              aria-label={isHorizontal ? 'Show page counter or drag to scroll' : 'Show page counter'}
+              className="h-11 w-4 rounded-l-full bg-[#181b22]/85 border-y border-l border-white/18 flex items-center justify-center shadow-lg touch-none active:bg-[#2a2e38]"
             >
-              {currentPage}/{numPages}
+              <span className="w-1 h-4 rounded-full bg-sky-400/75" />
             </button>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const n = parseInt(pageInput, 10);
-                if (!Number.isNaN(n)) goToPage(n);
-                setPageInput(null);
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#1d212a]/95 border border-white/15 backdrop-blur-md shadow-lg"
-            >
-              <input
-                autoFocus
-                inputMode="numeric"
-                pattern="[0-9]*"
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
-                onFocus={(e) => e.currentTarget.select()}
-                onBlur={() => setPageInput(null)}
-                className="w-10 bg-transparent text-white text-xs text-center tabular-nums outline-none"
-                aria-label="Page number"
-              />
-              <span className="text-xs text-white/70 tabular-nums">/{numPages}</span>
-            </form>
-          )}
+          </div>
+        );
+      })()}
 
-          {isHorizontal && (
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
-                setIsScrubbing(true);
-                handleScrubPointer(e.clientY);
-              }}
-              onPointerMove={(e) => {
-                if (!isScrubbing) return;
-                handleScrubPointer(e.clientY);
-              }}
-              onPointerUp={() => setIsScrubbing(false)}
-              onPointerCancel={() => setIsScrubbing(false)}
-              aria-label="Drag to scroll pages"
-              className="w-10 h-11 rounded-l-full bg-[#2a2e38]/95 border-y border-l border-white/12 text-zinc-100 flex items-center justify-center shadow-xl touch-none active:bg-[#363b47]"
-            >
-              <ChevronsUpDown className="w-5 h-5" />
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Always-visible floating exit chip whenever highlighting/drawing is active in horizontal mode */}
-      {!previewOnly && isHorizontal && tool !== 'hand' && (
+      {/* Small fixed top-left corner button to exit horizontal mode (auto-hides quickly) */}
+      {isHorizontal && (
         <button
           type="button"
           onClick={() => {
-            setTool('hand');
-            setDockVisible(false);
+            if (!previewOnly && tool !== 'hand') {
+              setTool('hand');
+              setDockVisible(false);
+            } else {
+              toggleLayoutMode();
+            }
           }}
-          aria-label={`Turn off ${activeToolLabel} mode`}
-          className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] z-40 inline-flex items-center gap-2 pl-3 pr-2.5 py-2 rounded-full bg-[#1C1C20]/95 border border-sky-400/50 text-white text-xs font-semibold shadow-2xl backdrop-blur-md active:scale-95 transition-transform"
+          aria-label={!previewOnly && tool !== 'hand' ? `Turn off ${activeToolLabel} mode` : 'Exit horizontal fullscreen'}
+          className={`fixed top-[max(0.5rem,env(safe-area-inset-top))] left-[max(0.5rem,env(safe-area-inset-left))] z-40 inline-flex items-center gap-1 h-7 px-2 rounded-full bg-[#14151a]/88 border border-white/20 text-zinc-100 text-[10.5px] font-medium shadow-xl backdrop-blur-md active:scale-95 transition-all duration-200 ${
+            exitChipVisible || (!previewOnly && tool !== 'hand')
+              ? 'opacity-95 translate-y-0'
+              : 'opacity-0 -translate-y-2 pointer-events-none'
+          }`}
         >
-          <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
-          <span>{activeToolLabel} On</span>
-          <span className="inline-flex items-center gap-1 pl-2 ml-0.5 border-l border-white/20 text-sky-300">
-            Off
-            <X className="w-3.5 h-3.5" />
-          </span>
+          {!previewOnly && tool !== 'hand' ? (
+            <>
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+              <span>{activeToolLabel}</span>
+              <X className="w-3 h-3 text-sky-300" />
+            </>
+          ) : (
+            <Minimize2 className="w-3.5 h-3.5" />
+          )}
         </button>
       )}
 

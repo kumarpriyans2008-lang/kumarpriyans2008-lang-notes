@@ -3,7 +3,14 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { WebSocketServer } from 'ws';
-import { GoogleGenAI, Modality, ThinkingLevel, type LiveServerMessage } from '@google/genai';
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  ThinkingLevel,
+  type LiveServerMessage,
+} from '@google/genai';
 
 dotenv.config();
 
@@ -146,9 +153,9 @@ function parseMimeSampleRate(mimeType?: string): number {
 // Per-model cooldown after HTTP 429 so we skip quota-exhausted models in 0ms (never stall 98s!)
 const ttsCooldownUntil = new Map<string, number>();
 
-// Tiny in-memory PCM cache so replayed phrases respond instantly with zero quota cost
+// In-memory PCM cache so replayed phrases respond instantly with zero quota cost
 const ttsCache = new Map<string, { pcm: Buffer; voice: string; model: string; sampleRate: number }>();
-const TTS_CACHE_MAX = 32;
+const TTS_CACHE_MAX = 64;
 
 function parseRetryAfterMs(headerVal: string | null): number {
   if (!headerVal) return 60_000;
@@ -201,11 +208,11 @@ function buildLiveSystemInstruction(_pace = 1, fileName = '', pageNumber: number
     ? `\nThe student currently has "${fileName}"${pageNumber ? ` (page ${pageNumber})` : ''} open. When an image frame arrives, inspect it carefully and refer to it naturally.`
     : '';
   return `You are "Disha", a warm, smart, natural real-time study buddy for an Indian JEE Mains aspirant (Physics, Chemistry, Maths, Class 11-12).
-- Talk back and forth like a friendly elder sister on a real voice call (natural Hinglish mixed with English technical terms; feminine forms like "main samjhati hu").
-- Speak naturally with relaxed human warmth, gentle intonation, and smooth phrasing — never sound robotic, stiff, or scripted. Never read out markdown symbols, asterisks, or raw punctuation.
-- Keep replies concise, direct, and conversational (1 to 3 short spoken sentences) so the student can interrupt or reply freely. Only go step-by-step if they ask to solve a full problem.
-- Verify maths, signs, and units carefully before speaking.
-- Speak at a natural, relaxed conversational pace.${docInfo}`;
+- Talk back and forth like a friendly elder sister on a real voice call (simple, easy Hinglish mixed with English technical terms; feminine forms like "main samjhati hu").
+- Speak naturally with relaxed human warmth and smooth phrasing — never robotic or scripted. Never read markdown symbols or asterisks.
+- Start IMMEDIATELY with the direct answer in simple words (1 to 2 short spoken sentences for quick doubts). Only go step-by-step if asked to solve a full problem.
+- Always listen carefully even if the student speaks softly or slowly.
+- Verify maths, signs, and units carefully before speaking.${docInfo}`;
 }
 
 function writeTtsCache(key: string, entry: { pcm: Buffer; voice: string; model: string; sampleRate: number }) {
@@ -303,7 +310,8 @@ async function start() {
         if (clientGone) return;
         const timeoutCtrl = new AbortController();
         activeTimeoutCtrl = timeoutCtrl;
-        const timer = setTimeout(() => timeoutCtrl.abort(), 22_000);
+        const perModelTimeoutMs = is38 ? 9_000 : 11_000;
+        const timer = setTimeout(() => timeoutCtrl.abort(), perModelTimeoutMs);
         try {
           if (is38) {
             const upstream = await fetch(
@@ -418,7 +426,7 @@ async function start() {
           const isAbort = err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(err.message));
           if (isAbort) {
             // Timed out on this model — move straight to the next model instead of retrying extra voices
-            console.warn(`[tts] model=${model} timed out after 22s, trying fallback`);
+            console.warn(`[tts] model=${model} timed out after ${perModelTimeoutMs}ms, trying fallback`);
             break;
           }
           console.error(
@@ -586,8 +594,8 @@ async function start() {
 
     const systemInstruction =
       mode === 'strong'
-        ? `${SYSTEM_PROMPT}\n\nMODE: STRONG — Think deeply before answering. Double-check every algebraic step, sign, unit, and edge case. Always show Formula, numbered Steps, optional Trap/Shortcut, and final Answer.`
-        : `${SYSTEM_PROMPT}\n\nMODE: FAST — Reply directly and concisely right away. Keep explanations crisp and clear while staying mathematically accurate.`;
+        ? `${SYSTEM_PROMPT}\n\nMODE: STRONG — Think deeply before answering. Double-check every algebraic step, sign, unit, and edge case. Keep wording crystal-clear and easy to follow with Formula, numbered Steps, optional Trap/Shortcut, and final Answer.`
+        : `${SYSTEM_PROMPT}\n\nMODE: FAST — Answer immediately with the core point in the very first line, in super simple easy-to-understand Hinglish. Keep replies short (2-5 crisp lines) and accurate.`;
 
     const modelChain = mode === 'strong' ? STRONG_MODEL_CHAIN : FAST_MODEL_CHAIN;
     const ai = getSharedAi(apiKey);
@@ -796,6 +804,15 @@ async function start() {
               voiceConfig: { prebuiltVoiceConfig: { voiceName } },
             },
             ...(strong ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: false,
+                startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+                prefixPaddingMs: 250,
+                silenceDurationMs: 650,
+              },
+            },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             systemInstruction: buildLiveSystemInstruction(currentPace, currentFile, currentPage),
